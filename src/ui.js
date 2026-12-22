@@ -49,6 +49,7 @@ function updateUI(){
  view.style.cursor=mode==='pan'?'grab':'default';
 }
 function rail(reveal=false){
+ clearTimeout(thumbnailTimer);
  const r=$('#rail'),foot=$('#leftfoot'),prev=r.scrollTop;
  if(leftTab==='pages'){
   const width=Math.max(43,Math.min((r.clientWidth-48)/2,143*doc.w/doc.h));
@@ -107,6 +108,7 @@ function panelView(keep=false){
  if(rightTab==='doc'){
   panel.innerHTML=section('書誌情報','spread',str('d.title','タイトル',d.title)+str('d.author','著者',d.author)+select('d.lang','言語',{ja:'日本語',en:'English'},d.lang))+
    section('製本・ページ設定','settings',tabs({'ltr':'左綴じ','rtl':'右綴じ'},d.rtl?'rtl':'ltr')+check('d.cover','先頭を表紙として扱う',d.cover)+check('d.folioNum','ノンブルを自動で振る',d.folioNum))+
+   articleList(d)+
    section('書き出し前の確認','check',btn('check','プリフライト','','outline full')+'<p class="hint">目次には各ページのタイトルを使います。リフロー版の順序は各ページで調整できます。</p>');
  }else if(!f){
   panel.innerHTML=section('ページ '+(at+1),'page',str('p.title','ページタイトル',p.title)+check('p.toc','EPUB の目次に含める',p.toc))+
@@ -114,19 +116,21 @@ function panelView(keep=false){
    section('ガイド','guide',guidesUI)+section('背景色','palette',color('p.bg',p.bg))+
    section('ページ操作','copy',group(btn('dupPage','複製','copy','outline'),btn('delPage','削除','trash','outline danger'))+btn('order','EPUB の読み順','flow','outline full'));
  }else{
-  const edit=f.type==='text'?section('テキスト','type','<textarea aria-label="テキスト" data-k="f.text">'+xml(f.text)+'</textarea><div class="line"><small>'+f.text.length+' 文字</small>'+btn('editText','拡大編集','edit')+'</div>'+
+  const article=articleFor(d,f);
+  const edit=f.type==='text'?textPanel(f,article)+section(article?'この枠の書式':'書式','type',
    select('f.font','フォント',{serif:'明朝体',sans:'ゴシック体',latin:'Georgia / Serif',ui:'Arial / Sans',mono:'等幅'},f.font)+
    group(num('f.size','サイズ',f.size,'pt',3,400),num('f.leading','行送り',f.leading,'倍',.7,5,.05))+
    tabs({'horizontal':'横書き','vertical':'縦書き'},f.vertical?'vertical':'horizontal')+
    '<div class="tabbar">'+btn('bold','<b>B</b>','',f.bold?'active':'','太字')+btn('italic','<em>I</em>','',f.italic?'active':'','斜体')+['left','center','right'].map((a,j)=>btn('align:'+a,'',a,f.align===a?'active':'',['行頭揃え','中央揃え','行末揃え'][j])).join('')+'</div>'+
-   group(num('f.tracking','字間',f.tracking,'pt',-2,40),num('f.cols','段数',f.cols,'段',1,6,1),num('f.gap','段間',f.gap,'mm',0,100))+color('f.color',f.color)):
-   f.type==='image'?section('画像','image',btn('replace','画像を差し替え','image','outline full')+select('f.fit','配置方法',{cover:'枠を埋める',contain:'全体を表示'},f.fit)+group(num('f.fx','横位置',f.fx,'%',0,100),num('f.fy','縦位置',f.fy,'%',0,100))+str('f.alt','代替テキスト',f.alt)+btn('fill','塗り足しまで広げる','','outline full')):section(names[f.type],'shape',color('f.color',f.color));
+   group(num('f.tracking','字間',f.tracking,'pt',-2,40),num('f.cols','段数',f.cols,'段',1,6,1),num('f.gap','段間',f.gap,'mm',0,100))+color('f.color',f.color)+(article?btn('articleStyle','全枠にこの書式を適用','','outline full'):'')):
+   f.type==='image'?section('画像','image',btn('replace','画像を差し替え','image','outline full')+select('f.fit','配置方法',{cover:'枠を埋める',contain:'全体を表示'},f.fit)+group(num('f.fx','横位置',f.fx,'%',0,100),num('f.fy','縦位置',f.fy,'%',0,100))+check('f.wrap','本文を回り込ませる',!!f.wrap)+(f.wrap?num('f.wrapGap','画像と本文の間隔',f.wrapGap??2,'mm',0,50):'')+str('f.alt','代替テキスト',f.alt)+btn('fill','塗り足しまで広げる','','outline full')):section(names[f.type],'shape',color('f.color',f.color));
   panel.innerHTML='<section><div class="line"><h3>'+names[f.type]+'</h3><div class="row">'+btn('lock:'+f.id,'',f.lock?'lock':'unlock','','ロック切替')+btn('duplicate','','copy','','複製')+btn('remove','','trash','danger','削除')+btn('deselect','','close','','選択解除')+'</div></div></section>'+
    (f.lock?'<section>'+btn('lock:'+f.id,'ロックを解除','unlock','outline full')+'</section>':edit+
    section('位置とサイズ','fit',group(num('f.x','X',f.x,'mm',-2000),num('f.y','Y',f.y,'mm',-2000))+group(num('f.w','幅',f.w,'mm',.1),num('f.h','高さ',f.h,'mm',.1))+group(num('f.angle','回転',f.angle,'°',-360,360),num('f.opacity','不透明度',f.opacity,'%',0,100))+
    group(btn('orderup','前面へ','top','outline'),btn('orderdown','背面へ','bottom','outline')))+
-   (['image','text'].includes(f.type)?section('リフロー型 EPUB','flow',select('f.role','役割',f.type==='text'?{h1:'章見出し',h2:'小見出し',p:'本文',skip:'除外'}:{img:'挿絵',skip:'除外'},f.role)+btn('order','読み順を編集','','full outline')):''))
+   (['image','text'].includes(f.type)?section('リフロー型 EPUB','flow',select('f.role','役割',f.type==='text'?(article?{p:'本文',skip:'除外'}:{h1:'章見出し',h2:'小見出し',p:'本文',skip:'除外'}):{img:'挿絵',skip:'除外'},f.role)+btn('order','読み順を編集','','full outline')):''))
  }
+ if(f&&panel.querySelector('[data-k="a.text"]'))articleStatus(articleFor(d,f),f,true);
  panel.scrollTop=keep?y:0
 }
 function render(reveal=false,keep=false){canvasView(reveal);panelView(keep);rail(reveal);updateUI()}

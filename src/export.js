@@ -18,7 +18,27 @@ function zip(entries,type='application/zip'){
 const pause=()=>new Promise(r=>setTimeout(r,0));
 function jpeg(canvas,q=.94){const url=canvas.toDataURL('image/jpeg',q);if(!url.startsWith('data:image/jpeg'))throw Error('画像化に失敗しました。');return url}
 function raster(d,i,long=2400){return paintPage(d,i,long/Math.max(d.w,d.h))}
-function contentText(p){return reading(p).map(f=>f.type==='text'?f.text:f.alt).filter(Boolean).join('\n')}
+// Join only consecutive visible ranges, preserving explicit TOC breaks,
+// independent headings, images, skipped frames and custom reading order.
+function readingRuns(pages){
+ let previous;
+ return pages.map(p=>{
+  if(p.toc||p.thread)previous=null;
+  const items=[];
+  for(const f of reading(p)){
+   const layout=frameLayouts.get(f);
+   if(layout&&previous&&layout.articleId===previous.id&&layout.start===previous.end){
+    previous.item.text+=f.text;previous.end=layout.end
+   }else if(layout){
+    const item={...f};
+    items.push(item);previous={id:layout.articleId,end:layout.end,item}
+   }else{items.push(f);previous=null}
+  }
+  if(p.thread)previous=null;
+  return items
+ })
+}
+function contentText(p){return readingRuns([p])[0].map(f=>f.type==='text'?f.text:f.alt).filter(Boolean).join('\n')}
 async function makePDF(d,{mode='none',first=0,dpi=300}={},progress=()=>{}){
  const chunks=[],offsets=[0],N=d.pages.length-first;
  if(N<=0)throw Error('本文ページがありません。');
@@ -60,6 +80,7 @@ async function makeEpub(d,fixed=false,vertical=false,progress=()=>{}){
  const xhtml=(title,body,extra='')=>xdecl+'<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="'+lang+'" lang="'+lang+'"><head><title>'+xml(title)+'</title><link rel="stylesheet" type="text/css" href="layout.css"/>'+extra+'</head><body>'+body+'</body></html>';
  add('css','layout.css','text/css',fixed?'html,body{margin:0;padding:0}img{display:block;width:100%;height:auto}':'img{max-width:100%;max-height:95vh}figure{text-align:center;margin:1em 0}p{line-height:1.7;margin:0 0 .45em}h1,h2{break-after:avoid}'+(vertical?'html{-webkit-writing-mode:vertical-rl;writing-mode:vertical-rl}':''));
  const resources=new Map();
+ const runs=!fixed&&d.articles?.length?readingRuns(d.pages.map((p,i)=>i===0&&d.cover?{...p,items:[]}:p)):null;
  for(let i=0;i<d.pages.length;i++){
   progress(i+1,d.pages.length);await pause();
   let p=d.pages[i],n=i+1,title=p.title||'ページ '+n,path='p'+n+'.xhtml',body='',extra='';
@@ -85,7 +106,7 @@ async function makeEpub(d,fixed=false,vertical=false,progress=()=>{}){
    body='<div'+(isCover?' epub:type="cover"':'')+'><img src="'+id+'.jpg" alt="'+xml(contentText(p)||title)+'"/></div>';
    canvas.width=1;
   }else{
-   for(let f of reading(p)){
+   for(let f of (runs&&!p.thread?runs[i]:reading(p))){
     if(f.hide||f.role==='skip')continue;
     if(f.type==='text'){
      let tag=['h1','h2'].includes(f.role)?f.role:'p';

@@ -11,47 +11,106 @@ const glyphs=s=>Array.from(seg.segment(s),o=>o.segment);
 const fontOf=(f,px)=>(f.italic?'italic ':'')+(f.bold?'700 ':'400 ')+px+'px '+fonts[f.font];
 const openMark=/[（「『【〈《〔［“‘(]$/,closeMark=/^[、。，．）」』】〉》〕］”’!?！？：；ぁぃぅぇぉっゃゅょー,.%)…]/;
 const linesCache=new Map();
+// One grapheme stream per article, shared across all rows, columns and frames.
+// Offsets use JS string indices so concatenating the slices reproduces the source.
+function textCursor(text){
+ const iterator=seg.segment(text)[Symbol.iterator](),pending=[];
+ return {
+  text,offset:0,
+  next(){return pending.pop()??iterator.next().value?.segment},
+  unread(g){pending.push(g)}
+ }
+}
+const frameLayouts=new WeakMap(),articleLayouts=new WeakMap();
 function typeset(f){
+ const linked=frameLayouts.get(f);
+ if(linked)return linked;
  let key=JSON.stringify([f.text,f.w,f.h,f.size,f.font,f.leading,f.tracking,f.gap,f.cols,f.vertical,f.bold,f.italic,f.align]);
  if(linesCache.has(key))return linesCache.get(key);
- const v=f.vertical,em=f.size*PT,step=em*f.leading,space=f.tracking*PT,cols=f.cols;
- const span=((v?f.h:f.w)-(cols-1)*f.gap)/cols,rows=Math.max(0,Math.floor(((v?f.w:f.h)-em+.00001)/step)+1);
- let lines=[],used=0,over=false;
- measure.font=fontOf(f,100);
- const widths=new Map();
- function width(g){if(v)return em;if(!widths.has(g))widths.set(g,measure.measureText(g).width*em/100);return widths.get(g)}
- let s=f.text, index=0, count=0, iterator=seg.segment(s)[Symbol.iterator]();
- let current=iterator.next(),queue=[];
- while((queue.length||!current.done)&&count<rows*cols){
-  let line=[],l=0,hard=false;
-  while(queue.length||!current.done){
-   let g;
-   if(queue.length)g=queue.shift();else{g=current.value.segment;current=iterator.next()}
-   if(g.includes('\n')){hard=true;used+=g.length;break}
-   let a=width(g);
-   if(l+a+(line.length?space:0)>span+.0001){
-    if(!line.length){over=true;queue.unshift(g);break}
-    queue.unshift(g);
-    if(line.length>1&&(closeMark.test(g)||openMark.test(line.at(-1).g))){
-     let last=line.pop();l-=last.width+space;used-=last.g.length;queue.unshift(last.g)
-    }
-    if(line.length>3&&/[A-Za-z]/.test(g)&&/[A-Za-z]/.test(line.at(-1).g)){
-     let n=line.findLastIndex(o=>!/[A-Za-z]/.test(o.g));
-     if(n>=0)while(line.length>n+1){let last=line.pop();l-=last.width+space;used-=last.g.length;queue.unshift(last.g)}
-    }
-    break
-   }
-   if(line.length)l+=space;
-   line.push({g,width:a,offset:l});l+=a;used+=g.length;
-   if(line.length>6000){over=true;break}
-  }
-  if(over)break;
-  const start=(f.align==='right'?span-l:f.align==='center'?(span-l)/2:0)+Math.floor(count/rows)*(span+f.gap);
-  lines.push({line,start,cross:count%rows*step});count++
- }
- const result={lines,used,overflow:over||used<s.length,em};
+ const result=composeFrame(f,textCursor(f.text));
  if(linesCache.size>=400)linesCache.clear();
  linesCache.set(key,result);return result
+}
+
+// Project the visible image rectangle into the text frame's local axes. A
+// rotated image is excluded conservatively by its bounding rectangle.
+function wrapAreas(f,p){
+ const areas=[],a=f.angle*Math.PI/180,c=Math.cos(a),s=Math.sin(a);
+ for(const img of p.items){
+  if(img.type!=='image'||img.hide||!img.wrap||!img.opacity)continue;
+  const b=img.angle*Math.PI/180,t=b-a,C=Math.abs(Math.cos(t)),S=Math.abs(Math.sin(t));
+  let {w,h}=img,ox=0,oy=0;
+  if(img.fit==='contain'){
+   const src=getPhoto(img),r=Math.min(w/src.width,h/src.height);
+   w=src.width*r;h=src.height*r;
+   ox=(img.w-w)*(img.fx/100-.5);oy=(img.h-h)*(img.fy/100-.5)
+  }
+  const dx=img.x+img.w/2+ox*Math.cos(b)-oy*Math.sin(b)-f.x-f.w/2;
+  const dy=img.y+img.h/2+ox*Math.sin(b)+oy*Math.cos(b)-f.y-f.h/2;
+  const x=f.w/2+dx*c+dy*s,y=f.h/2-dx*s+dy*c,gap=img.wrapGap??2;
+  const rx=(w*C+h*S)/2+gap,ry=(w*S+h*C)/2+gap;
+  if(x+rx<=0||y+ry<=0||x-rx>=f.w||y-ry>=f.h)continue;
+  areas.push(f.vertical?[y-ry,y+ry,f.w-x-rx,f.w-x+rx]:[x-rx,x+rx,y-ry,y+ry])
+ }
+ return areas
+}
+function freeSegments(start,end,cross,em,areas){
+ let slots=[[start,end]];
+ for(const [l,r,t,b] of areas){
+  if(t>=cross+em||b<=cross)continue;
+  const rest=[];
+  for(const [x,y] of slots){
+   if(l>x)rest.push([x,Math.min(l,y)]);
+   if(r<y)rest.push([Math.max(r,x),y])
+  }
+  slots=rest
+ }
+ return slots
+}
+function composeFrame(f,stream,areas=[],style={}){
+ const v=f.vertical,em=f.size*PT,step=em*f.leading,space=f.tracking*PT,cols=f.cols;
+ const span=((v?f.h:f.w)-(cols-1)*f.gap)/cols,extent=v?f.w:f.h;
+ const lines=[],startOffset=stream.offset,{text}=stream;
+ const widths=new Map();
+ measure.font=fontOf(f,100);
+ function width(g){if(v)return em;if(!widths.has(g))widths.set(g,measure.measureText(g).width*em/100);return widths.get(g)}
+ for(let col=0;span>0&&col<cols&&stream.offset<text.length;col++){
+  const base=col*(span+f.gap);
+  for(let cross=0;cross+em<=extent+.00001&&stream.offset<text.length;cross+=step){
+   for(const [x,y] of freeSegments(base,base+span,cross,em,areas)){
+    const paragraph=!stream.offset||text[stream.offset-1]==='\n';
+    const indent=paragraph?(style.indent||0)*em:0,available=y-x-indent;
+    if(available<=0)continue;
+    const line=[];
+    let l=0,hard=false;
+    function rewind(){
+     const last=line.pop();l=last.offset-space;
+     stream.offset-=last.g.length;stream.unread(last.g)
+    }
+    while(stream.offset<text.length){
+     const g=stream.next();
+     if(g.includes('\n')){hard=true;stream.offset+=g.length;break}
+     const a=width(g),offset=l+(line.length?space:0);
+     if(offset+a>available+.0001){
+      stream.unread(g);
+      if(line.length>1&&(closeMark.test(g)||openMark.test(line.at(-1).g)))rewind();
+      if(line.length>3&&/[A-Za-z]/.test(g)&&/[A-Za-z]/.test(line.at(-1).g)){
+       const n=line.findLastIndex(o=>!/[A-Za-z]/.test(o.g));
+       if(n>=0)while(line.length>n+1)rewind()
+      }
+      break
+     }
+     line.push({g,width:a,offset});l=offset+a;stream.offset+=g.length
+    }
+    if(!line.length&&!hard)continue;
+    const start=x+indent+(f.align==='right'?available-l:f.align==='center'?(available-l)/2:0);
+    lines.push({line,start,cross,hard});
+    if(hard){cross+=(style.after||0)*PT;break}
+    if(stream.offset===text.length)break
+   }
+  }
+ }
+ return {lines,used:stream.offset-startOffset,overflow:stream.offset<text.length,em,start:startOffset,end:stream.offset}
 }
 function drawText(c,f){
  let {lines,em}=typeset(f);c.fillStyle=f.color;
@@ -113,6 +172,12 @@ function audit(d,kdp=false,bleed=false,first=+(kdp&&d.cover)){
  if(!d.author.trim())warn(-1,'著者名が未入力です');
  if(kdp&&n<24)warn(-1,'本文が24ページ未満です。KDPの判型・印刷条件を確認してください');
  if(kdp&&n%2)warn(-1,'本文が奇数ページです。最終ページの追加を検討してください');
+ for(const a of d.articles||[]){
+  const remaining=articleLayouts.get(a)?.overset??glyphs(a.text).length;
+  if(!remaining)continue;
+  const last=articleFrames(d,a).findLast(({f})=>!f.hide);
+  if(!last||last.i>=first)warn(last?.i??-1,(a.title||'無題の記事')+'　'+(last?'文字あふれ':'未配置')+' '+remaining+' 文字')
+ }
  const gutter=n<=150?9.6:n<=300?12.7:n<=500?15.9:n<=700?19.1:22.3;
  for(let i=first;i<d.pages.length;i++){
   const p=d.pages[i],b=bleedFor(d,i,bleed?'kdp':'none',first);
@@ -122,8 +187,10 @@ function audit(d,kdp=false,bleed=false,first=+(kdp&&d.cover)){
    if(f.hide)continue;
    let {x,y,w,h}=f;
    if(f.type==='text'){
-    if(typeset(f).overflow)notes.add('文字あふれ');
-    if(!f.text.trim())notes.add('空のテキスト枠');
+    if(!frameLayouts.has(f)){
+     if(typeset(f).overflow)notes.add('文字あふれ');
+     if(!f.text.trim())notes.add('空のテキスト枠')
+    }
     if(f.size<7&&kdp)notes.add('7 pt 未満の文字');
     const a=f.angle*Math.PI/180,dx=(Math.abs(w*Math.cos(a))+Math.abs(h*Math.sin(a))-w)/2,dy=(Math.abs(h*Math.cos(a))+Math.abs(w*Math.sin(a))-h)/2;
     let l=x-dx,r=d.w-x-w-dx,t=y-dy,bt=d.h-y-h-dy,odd=Boolean((i-first)%2)!==!!d.rtl;

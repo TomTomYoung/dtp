@@ -23,7 +23,17 @@ function issueList(issues){
 }
 function reading(p){
  let rank=new Map((p.readOrder||[]).map((k,i)=>[k,i]));
- return p.items.filter(f=>!f.hide&&f.role!=='skip').sort((a,b)=>(rank.get(a.id)??1e9)-(rank.get(b.id)??1e9))
+ const list=p.items.filter(f=>!f.hide&&f.role!=='skip').sort((a,b)=>(rank.get(a.id)??1e9)-(rank.get(b.id)??1e9));
+ // Keep linked frames in article order unless a custom EPUB order was specified.
+ const groups=new Map();
+ for(const f of list){
+  const id=frameLayouts.get(f)?.articleId;
+  if(!id||rank.has(f.id))continue;
+  if(!groups.has(id))groups.set(id,[]);
+  groups.get(id).push(f)
+ }
+ for(const frames of groups.values())frames.sort((a,b)=>frameLayouts.get(a).start-frameLayouts.get(b).start);
+ return list.map(f=>rank.has(f.id)?f:groups.get(frameLayouts.get(f)?.articleId)?.shift()||f)
 }
 function readingEditor(){
  let list=reading(pageOf());
@@ -61,9 +71,11 @@ function refreshOutput(change=false){
  if(type==='cover')showCover();
  const source=$('#excludeLast')?.checked?{...doc,pages:doc.pages.slice(0,-1)}:doc;
  let issues=audit(source,kdp,trim==='kdp',first);
+ const omitted=doc.articles?.some(a=>a.frames.length&&articleLayouts.get(a)?.remaining);
+ const caution=omitted&&type!=='cover'?'<label class="check overset"><input id="omitText" type="checkbox">枠に収まらない本文を除いて書き出す</label>':'';
  let b=bleedFor(doc,first,trim,first);
  let info=type==='print'?'<h3>'+round(doc.w+b.l+b.r)+' × '+round(doc.h+b.t+b.b)+' mm　'+(source.pages.length-first)+' ページ</h3>':'';
- $('#checks').innerHTML=info+(issues.length?'<details><summary>要確認　'+issues.length+' 件</summary>'+issueList(issues)+'</details>':'')
+ $('#checks').innerHTML=info+caution+(issues.length?'<details><summary>要確認　'+issues.length+' 件</summary>'+issueList(issues)+'</details>':'')
 }
 function publishForm(){
  return '<p>公開設定済みの GitHub Pages の配信元に、新規フォルダーを追加します。同名ファイルは上書きしません。</p>'+
@@ -92,6 +104,7 @@ async function publishConfirm(){
 function progress(i,n){$('#log').textContent='書き出し中　'+i+' / '+n}
 async function writeOutput(){
  const name=filename(),type=$('#outOptions').dataset.kind;
+ if($('#omitText')&&!$('#omitText').checked)throw Error('未配置の本文があります。続きのページを追加するか、除外にチェックを入れてください。');
  if(type==='print'){
   const mode=$('#trim').value,first=+!!$('#exclude')?.checked;
   const source=$('#excludeLast').checked?{...doc,pages:doc.pages.slice(0,-1)}:doc;
@@ -118,20 +131,33 @@ async function writeOutput(){
  toast('書き出しが完了しました')
 }
 function showNew(){
- modal('新規ドキュメント',field('テンプレート','<select id="template">'+opt({blank:'白紙',book:'書籍・横書き',novel:'小説・縦書き',paperback:'ペーパーバック・表と裏の表紙付き',flyer:'パンフレット・両面',sample:'雑誌・海辺の時間'},'blank')+'</select>')+field('書名','<input id="newName" placeholder="新しいドキュメント">')+field('判型','<select id="formatSelect">'+opt(optionNames,'A5')+'</select>')+'<p class="hint">自動保存は直近の1冊分です。現在の原稿を残す場合は「保存」でプロジェクトをダウンロードしてください。</p>','作成',()=>{
+ modal('新規ドキュメント',field('テンプレート','<select id="template">'+opt({blank:'白紙',book:'書籍・横書き',novel:'小説・縦書き',paperback:'ペーパーバック・表と裏の表紙付き',flyer:'パンフレット・両面',sample:'雑誌・海辺の時間',feature:'異世界雑誌・連結枠の特集記事'},'blank')+'</select>')+field('書名','<input id="newName" placeholder="新しいドキュメント">')+field('判型','<select id="formatSelect">'+opt(optionNames,'A5')+'</select>')+'<p class="hint">自動保存は直近の1冊分です。現在の原稿を残す場合は「保存」でプロジェクトをダウンロードしてください。</p>','作成',()=>{
   const type=$('#template').value;
   replaceDoc(preset(type,$('#formatSelect').value,$('#newName').value),type==='sample'?1:0)
  });
- $('#template').onchange=()=>{$('#formatSelect').disabled=$('#newName').disabled=$('#template').value==='sample';$('#formatSelect').value=$('#template').value==='flyer'?'A4 横':'A5'}
+ $('#template').onchange=()=>{$('#formatSelect').disabled=$('#newName').disabled=['sample','feature'].includes($('#template').value);$('#formatSelect').value=$('#template').value==='flyer'?'A4 横':'A5'}
 }
 function showFlow(){
- modal('原稿の流し込み','<div class="line"><b>本文</b><input type="file" id="manuscript" accept=".txt,.md" style="max-width:75%"></div><textarea placeholder="原稿を貼り付けるか、UTF-8 のテキストファイルを選んでください。" id="story"></textarea>'+
+ modal('原稿の流し込み',field('記事名','<input id="articleName" placeholder="先頭の18文字を使用">')+'<div class="line"><b>本文</b><input type="file" id="manuscript" accept=".txt,.md" style="max-width:75%"></div><textarea placeholder="原稿を貼り付けるか、UTF-8 のテキストファイルを選んでください。" id="story"></textarea>'+
  group(field('組み方向','<select id="direction">'+opt({h:'横書き',v:'縦書き'},doc.rtl?'v':'h')+'</select>'),field('文字（pt）','<input id="fs" type="number" value="11">'),field('段数','<input id="columns" type="number" value="1">'))+
- '<p class="hint">現在のページの後ろに必要なページを追加します。各ページは追加後に個別編集できます。最初の空白ページは置き換えます。</p>','自動組版',()=>{
+ '<label class="check"><input id="linked" type="checkbox" checked>本文枠を連結して自動再組版</label><label class="check"><input id="autoExtend" type="checkbox" checked>あふれたら続きのページを自動追加</label>'+
+ '<p class="hint">現在のページの後ろに組みます。単独の空白ページは置き換えます。連結を外すと各枠を独立して編集できます。</p>','自動組版',()=>{
   let story=$('#story').value;if(!story.trim())throw Error('原稿を入力してください。');
   const result=splitManuscript(story,$('#direction').value==='v',cl(+$('#fs').value,5,96),cl(Math.floor(+$('#columns').value),1,6),1.75);
-  mutate(()=>{let use=(!pageOf().items.length&&doc.pages.length===1);if(!use)at++;doc.pages.splice(at,+use,...result);sel=null;leftTab='pages'},true);toast(result.length+' ページに組みました')
+  const linked=$('#linked').checked;
+  mutate(()=>{
+   const use=!pageOf().items.length&&doc.pages.length===1;
+   if(!use)at++;
+   if(linked){
+    const title=$('#articleName').value.trim()||result[0].title;
+    const a=makeArticle(title,story,result.map(p=>p.items[0]),$('#autoExtend').checked);
+    (doc.articles??=[]).push(a);
+    for(const p of result){p.title=title;delete p.thread;delete p.part}
+   }
+   doc.pages.splice(at,+use,...result);sel=linked?result[0].items[0].id:null;leftTab='pages';rightTab='prop'
+  },true);toast(result.length+' ページに組みました')
  });
+ $('#linked').onchange=()=>{$('#autoExtend').disabled=$('#articleName').disabled=!$('#linked').checked};
  $('#manuscript').onchange=async e=>{if(e.target.files[0])$('#story').value=await e.target.files[0].text()}
 }
 function closeMobile(){$$('aside').forEach(e=>e.classList.remove('mobile'))}
@@ -158,6 +184,16 @@ function action(cmd,el){
  },true);break;
  case 'delPage':if(d.pages.length===1){toast('最後の1ページは削除できません。');break}
  modal('ページの削除','<p>'+xml(p.title)+'（'+(at+1)+' ページ）を削除しますか？</p>','削除',()=>mutate(()=>{d.pages.splice(at,1);at=Math.min(at,d.pages.length-1);sel=null},true));break;
+ case 'articlePlace':placeArticle(v);break;
+ case 'link':showLinks(f);break;
+ case 'unlink':showUnlink(f);break;
+ case 'compare':compareLayouts(f);break;
+ case 'articleGo':go(+v,w);closeMobile();break;
+ case 'articleEdit':editArticle(d.articles.find(t=>t.id===v),f);break;
+ case 'articleDelete':discardArticle(v);break;
+ case 'articleMore':continueArticle(v);break;
+ case 'articleStyle':applyStyle(f);break;
+ case 'articleOrder':orderArticle(f);break;
  case 'choose':sel=v;rightTab='prop';render();closeMobile();break;
  case 'deselect':sel=null;rightTab='prop';render();break;
  case 'pick':case 'pan':mode=a;updateUI();break;
@@ -174,11 +210,12 @@ function action(cmd,el){
  case 'hide':case 'lock':mutate(()=>{let e=p.items.find(it=>it.id===v);e[a]=!e[a]});break;
  case 'orderup':case 'orderdown':selected(f=>{let i=p.items.indexOf(f),j=cl(i+(a==='orderup'?1:-1),0,p.items.length-1);p.items.splice(j,0,p.items.splice(i,1)[0])});break;
  case 'duplicate':if(f)addItem(duplicate(f));break;
- case 'remove':selected(f=>{p.items.splice(p.items.indexOf(f),1);sel=null},false);break;
+ case 'remove':selected(f=>{p.items.splice(p.items.indexOf(f),1);sel=null},false,false);break;
  case 'copy':if(f){clip={item:clone(f),asset:d.assets[f.src]};toast('コピーしました')}break;
  case 'paste':if(clip){if(clip.asset)d.assets[clip.item.src]=clip.asset;addItem(duplicate(clip.item))}break;
  case 'editText':if(!f||f.lock||f.type!=='text')return;
- modal('テキストの編集','<textarea id="edit">'+xml(f.text)+'</textarea>','適用',()=>selected(f=>f.text=$('#edit').value));$('#edit').focus();$('#edit').select();break;
+ if(articleFor(d,f)){editArticle(articleFor(d,f),f);break}
+ modal('テキストの編集','<textarea id="edit">\n'+xml(f.text)+'</textarea>','適用',()=>selected(f=>f.text=$('#edit').value));$('#edit').focus();$('#edit').select();break;
  case 'undo':case 'redo':restore(a==='redo');break;
  case 'save':download(JSON.stringify(doc),filename()+'.folio.json','application/json');savedRev=revision;toast('画像を含むプロジェクトを保存しました');break;
  case 'open':$('#openInput').click();break;
@@ -199,7 +236,7 @@ function action(cmd,el){
  case 'zoom':popup(el,[['fit','全体を表示'],...[25,50,75,100,150,200,300].map(k=>['level:'+k,k+'%'])]);break;
  case 'level':magnify(+v*96/2540/scale);break;
  case 'preview':preview=!preview;sel=null;zoom=0;mode='pick';document.body.classList.toggle('preview',preview);$('#exit').hidden=!preview;render(true);break;
- case 'help':modal('Folio の使い方','<h3>誌面を作る</h3><p>左上の Folio で新規作成と読み込みができます。ページを選び、上部のツールから文字や画像を配置します。枠はドラッグで移動、四隅で拡大縮小、ダブルクリックで編集できます。背景イラストのロックは左のレイヤーで解除します。</p><h3>ページと文字</h3><p>サムネイルをドラッグするとページ順が変わります。長い本文には「流し込み」を使います。あふれた文字は赤い枠で表示されます。用紙サイズの変更は全ページに適用され、枠の位置と寸法はそのままです。</p><h3>操作</h3><p>V 選択　H 手のひら　T 文字　I 画像　G ガイド　W プレビュー　0 全体表示　Esc 解除<br>Ctrl + S 保存　Ctrl + Z 元に戻す　Ctrl + D 複製<br>矢印で枠を 1 mm 移動。Alt でスナップ解除、Shift と四隅のドラッグで縦横比を維持します。</p><h3>保存と配布</h3><p>自動保存はこのブラウザ内の最新1冊です。保存ボタンで編集用 JSON を保管してください。EPUB と PDF は書き出しから選べます。Web 版は HTML を置くだけで配信できます。</p>');break
+ case 'help':modal('Folio の使い方','<h3>誌面を作る</h3><p>左上の Folio で新規作成と読み込みができます。ページを選び、上部のツールから文字や画像を配置します。枠はドラッグで移動、四隅で拡大縮小、ダブルクリックで編集できます。背景イラストのロックは左のレイヤーで解除します。</p><h3>ページと文字</h3><p>サムネイルをドラッグするとページ順が変わります。「流し込み」で記事の本文枠を連結できます。どの連結枠からも全文を編集できます。既存の枠は「枠を連結」、記事の一覧は「ドキュメント」から開けます。画像ごとに「本文を回り込ませる」を設定できます。あふれた文字は赤い枠で表示されます。用紙サイズの変更は全ページに適用され、枠の位置と寸法はそのままです。</p><h3>操作</h3><p>V 選択　H 手のひら　T 文字　I 画像　G ガイド　W プレビュー　0 全体表示　Esc 解除<br>Ctrl + S 保存　Ctrl + Z 元に戻す　Ctrl + D 複製<br>矢印で枠を 1 mm 移動。Alt でスナップ解除、Shift と四隅のドラッグで縦横比を維持します。</p><h3>保存と配布</h3><p>自動保存はこのブラウザ内の最新1冊です。保存ボタンで編集用 JSON を保管してください。EPUB と PDF は書き出しから選べます。Web 版は HTML を置くだけで配信できます。</p>');break
  }
 }
 document.addEventListener('click',e=>{
@@ -217,7 +254,7 @@ async function boot(){
  if(cached){doc=cached.doc;at=cl(cached.at||0,0,doc.pages.length-1);duo=doc.pages.length>1}
  else{doc=sample();at=1}
  await document.fonts.ready;
- started=true;render(true);saved(db?'保存済み':'端末保存のみ');if(!cached&&db)storeDraft()
+ reflowEditor();started=true;render(true);saved(db?'保存済み':'端末保存のみ');if(!cached&&db)storeDraft()
 }
 boot().catch(e=>{console.error(e);toast(e.message)});
 

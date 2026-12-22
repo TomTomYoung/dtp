@@ -37,6 +37,7 @@ function sample(){
 }
 function preset(type,format,title){
  if(type==='sample')return sample();
+ if(type==='feature')return featureSample();
  let b=book(title||undefined,format),{w,h}=b,L=w-28;
  if(type==='book'||type==='novel'){
   const v=type==='novel';b.rtl=v;b.folioNum=true;
@@ -69,8 +70,10 @@ function validate(d){
   for(const f of p.items){
    checkId(f.id);if(!['text','image','rect','oval','line'].includes(f.type)||!color(f.color)||!ok(f.x)||!ok(f.y)||!ok(f.w,.1)||!ok(f.h,.1)||!ok(f.angle,-360,360)||!ok(f.opacity,0,100)||!['h1','h2','p','skip','img'].includes(f.role))bad();
    if(f.type==='text'&&(!Object.hasOwn(fonts,f.font)||typeof f.text!=='string'||!ok(f.size,3,400)||!ok(f.gap,0,100)||!Number.isInteger(f.cols)||!ok(f.cols,1,6)||!ok(f.leading,.7,5)||!ok(f.tracking,-2,40)))bad();
+   if(f.type==='image'&&((f.wrap!==undefined&&typeof f.wrap!=='boolean')||(f.wrapGap!==undefined&&!ok(f.wrapGap,0,50))))bad();
    if(f.type==='image'&&(!['cape','bay','isle','dusk'].includes(f.src)&&!Object.hasOwn(d.assets,f.src)||!ok(f.fx,0,100)||!ok(f.fy,0,100)||typeof f.alt!=='string'))bad()
   }
  }
+ checkArticles(d,checkId,ok,bad);
  return d
 }
