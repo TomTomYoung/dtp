@@ -30,28 +30,46 @@ function cleanAssets(){
  const used=new Set(doc.pages.flatMap(p=>p.items.filter(f=>f.type==='image').map(f=>f.src)));
  for(let id in doc.assets)if(!used.has(id))delete doc.assets[id]
 }
-function done(reveal=false,keep=false){cleanAssets();changed();render(reveal,keep)}
-function mutate(fn,reveal=false,keep=false){checkpoint();fn();done(reveal,keep)}
+function reflowEditor(grow=false){
+ const currentPage=pageOf(),added=reflow(doc,grow);
+ if(added){at=doc.pages.indexOf(currentPage);toast('続きのページを '+added+' 枚追加しました')}
+ return added
+}
+function done(reveal=false,keep=false,grow=false){cleanAssets();reflowEditor(grow);changed();render(reveal,keep)}
+function mutate(fn,reveal=false,keep=false,grow=false){checkpoint();fn();done(reveal,keep,grow)}
 function restore(forward){
  const from=forward?historyForward:historyBack,to=forward?historyBack:historyForward;
  if(!from.length)return;
- to.push(snapshot());({doc,at,sel}=from.pop());typing=null;changed();render(true)
+ to.push(snapshot());({doc,at,sel}=from.pop());typing=null;reflowEditor();changed();render(true)
 }
 function go(i,selectId=null){
  at=cl(i,0,doc.pages.length-1);sel=selectId;rightTab='prop';typing=null;render(true)
 }
 function goDelta(dir){let g=current();if(dir>0&&g.at(-1)<doc.pages.length-1)go(g.at(-1)+1);if(dir<0&&g[0]>0)go(g[0]-1)}
+let thumbnailTimer;
 function change(key,v,live=false){
- let [area,k]=key.split('.'),o=area==='d'?doc:area==='p'?pageOf():itemOf();
+ let [area,k]=key.split('.'),o=area==='d'?doc:area==='p'?pageOf():area==='a'?articleFor(doc,itemOf()):itemOf();
  if(area==='v'){if(k==='guides')guides=v;else snap=v;canvasView();updateUI();return}
  if(!o||o[k]===v)return;
  if((k==='bg'||k==='color')&&!/^#[\da-f]{6}$/i.test(v)){toast('カラーコードを #RRGGBB で指定してください');panelView(true);return}
  if(k==='format'&&!sizes[v]){panel.querySelector('[data-k="d.w"]').focus();return}
  if(!live||!typing)checkpoint();
  if(k==='format')[doc.w,doc.h]=sizes[v];else o[k]=v;
+ const grow=area==='a'?(o.auto?o.id:false):area==='f'&&growthTarget(o);
+ const added=reflowEditor(grow);
  changed();canvasView();updateUI();
  if(!live){rail();panelView(true)}
- else if(k==='text'){let meta=panel.querySelector('textarea + .line small');if(meta)meta.textContent=v.length+' 文字'}
+ else{
+  if(added)rail();
+  if(k==='text'){
+   if(area==='a'){
+    articleStatus(o,itemOf());
+    clearTimeout(thumbnailTimer);
+    if(!added)thumbnailTimer=setTimeout(()=>rail(),320)
+   }
+   else panel.querySelector('textarea + .line small').textContent=v.length+' 文字'
+  }
+ }
 }
 panel.addEventListener('input',e=>{
  let el=e.target,k=el.dataset.k;if(!k||!['textarea','text','color'].includes(el.type))return;
@@ -60,7 +78,7 @@ panel.addEventListener('input',e=>{
 });
 panel.addEventListener('change',e=>{
  let el=e.target,k=el.dataset.k;if(!k)return;
- if(typing===el){typing=null;rail();if(el.type==='color')panelView(true);return}
+ if(typing===el){typing=null;clearTimeout(thumbnailTimer);rail();if(el.type==='color')panelView(true);return}
  let val=el.type==='checkbox'?el.checked:el.type==='number'?round(cl(Number(el.value)||0,+el.min,+el.max)):el.value;
  if(k==='f.cols')val=Math.round(val);
  if(el.type==='number')el.value=val;
@@ -70,9 +88,13 @@ panel.addEventListener('focusout',e=>{if(e.target===typing)typing=null});
 function addItem(f){
  mutate(()=>{pageOf().items.push(f);sel=f.id;mode='pick';rightTab='prop'});
 }
-function selected(fn,keep=true){
+function growthTarget(f){
+ if(f?.type==='image'&&f.wrap)return true;
+ const a=articleFor(doc,f);return a?.auto?a.id:false
+}
+function selected(fn,keep=true,grow=true){
  const f=itemOf();if(!f||f.lock){toast(f?'先にロックを解除してください':'対象を選択してください');return}
- mutate(()=>fn(f),false,keep)
+ mutate(()=>fn(f),false,keep,grow&&growthTarget(f))
 }
 function duplicate(f,offset=4){
  let copy=clone(f);copy.id=uid();copy.x=cl(copy.x+offset,-copy.w+1,doc.w-1);copy.y=cl(copy.y+offset,-copy.h+1,doc.h-1);copy.lock=false;return copy
@@ -100,7 +122,11 @@ view.onpointerdown=e=>{
  if(!page){drag=null;sel=null;panelView();outline();rail();return}
  const r=page.getBoundingClientRect(),x=(e.clientX-r.left)/scale,y=(e.clientY-r.top)/scale;
  const same=at===+page.dataset.page;at=+page.dataset.page;
- const f=same&&e.target.closest('.selection')?itemOf():pageOf().items.findLast(it=>hit(it,x,y));
+ let f=same&&e.target.closest('.selection')?itemOf():pageOf().items.findLast(it=>hit(it,x,y));
+ if(!e.target.dataset.edge&&articleFor(doc,f)){
+  const wrapped=pageOf().items.findLast(it=>it.type==='image'&&it.wrap&&hit(it,x,y));
+  if(wrapped)f=wrapped
+ }
  sel=f?.id||null;rightTab='prop';
  if(!f)drag=null;
  else{Object.assign(drag,{old:{...f},edge:e.target.dataset.edge||''});view.setPointerCapture(e.pointerId)}
@@ -130,12 +156,17 @@ view.onpointermove=e=>{
   let dx=ew*(f.w-o.w)/2,dy=ns*(f.h-o.h)/2;
   f.x=round(cl(o.x+(o.w-f.w)/2+c*dx-s*dy,-2000,2000));f.y=round(cl(o.y+(o.h-f.h)/2+s*dx+c*dy,-2000,2000))
  }
- paintPage(doc,at,$('[data-page="'+at+'"] canvas').width/doc.w,$('[data-page="'+at+'"] canvas'));outline()
+ reflowEditor();
+ for(const i of current()){
+  const canvas=$('[data-page="'+i+'"] canvas');
+  paintPage(doc,i,canvas.width/doc.w,canvas)
+ }
+ outline()
 };
 function endDrag(){
  if(!drag)return;
  const moved=drag.moved;drag=null;
- if(moved)done(false,true);else updateUI()
+ if(moved)done(false,true,growthTarget(itemOf()));else updateUI()
 }
 view.onpointerup=view.onpointercancel=view.onlostpointercapture=endDrag;
 view.ondblclick=()=>{if(!preview&&mode==='pick'&&!itemOf()?.lock){if(itemOf()?.type==='text')action('editText');if(itemOf()?.type==='image')action('replace')}};
@@ -171,7 +202,7 @@ async function importPictures(files,target){
     }
     sel=f.id;rightTab='prop'
    }
-  })
+  },false,false,!!target)
  }catch(err){toast('画像を開けませんでした。'+err.message)}
 }
 $('#imgInput').onchange=e=>{importPictures([...e.target.files],replaceTarget);e.target.value='';replaceTarget=null};
@@ -203,20 +234,3 @@ window.addEventListener('keydown',e=>{
  }
  if(a&&(!preview||['preview','next','prev','fit'].includes(a))){if(a==='paste'&&!clip)return;e.preventDefault();action(a)}
 });
-function splitManuscript(text,vertical,size,cols,leading){
- const m=doc.margin,w=doc.w-2*m,h=doc.h-2*m;
- if(w<10||h<10)throw Error('余白を小さくしてください。');
- let result=[],n=0,thread=uid();
- text=text.replace(/\r\n?/g,'\n');
- while(n<text.length){
-  const f=txt(m,m,w,h,size,text.slice(n,n+16384),{vertical,cols,leading});
-  let take=typeset(f).used;
-  if(!take)throw Error('文字が入りません。段数・余白・サイズを小さくしてください。');
-  if(take===16384&&n+take<text.length)throw Error('1ページの文字数が多すぎます。サイズを上げてください。');
-  f.text=text.slice(n,n+take);
-  let p=page(Array.from(f.text.trim()).slice(0,18).join('')||'本文',[f]);p.toc=!result.length;p.thread=thread;p.part=result.length;
-  result.push(p);n+=take;
-  if(result.length>500)throw Error('1回の流し込みは500ページまでです。原稿を分けてください。')
- }
- return result
-}

@@ -147,6 +147,92 @@ with sync_playwright() as pw:
     assert page.evaluate('doc.pages.slice(1).map(p=>p.items[0].text).join("")')==story
     assert page.evaluate('doc.pages.slice(1).every(p=>!typeset(p.items[0]).overflow)')
     print('Text, image import, undo, save, recovery and automatic pagination validated',page.evaluate('doc.pages.length'))
+    def article_text():
+        return page.evaluate('articleFrames(doc,doc.articles[0]).map(({f})=>f.text).join("")')
+    def set_number(key,v):
+        control=page.locator('[data-k="'+key+'"]')
+        control.fill(str(v))
+        control.blur()
+    # Edit the entire story from the second page and grow before the next article.
+    assert page.evaluate('doc.articles[0].auto')
+    old_count=page.evaluate('doc.pages.length')
+    page.locator('#articleNav button').last.click()
+    click('editText')
+    assert page.evaluate('document.querySelector("#edit").selectionStart===typeset(itemOf()).start && at===2')
+    revised=story[:512]+'市場での聞き取り。'*200+story[512:]
+    page.fill('#edit',revised);click('confirm')
+    assert article_text()==revised and page.evaluate('doc.pages.length')>old_count
+    click('undo');assert article_text()==story
+    click('redo');assert article_text()==revised
+    page.fill('[data-k="a.text"]','短縮した原稿。')
+    assert article_text()=='短縮した原稿。' and page.evaluate('itemOf().text===""')
+    page.locator('[data-k="a.text"]').blur()
+    click('undo');assert article_text()==revised
+    click('duplicate')
+    assert page.evaluate('!articleFor(doc,itemOf())')
+    click('undo')
+    print('Live edit, growth, shrinkage, duplicate, undo and redo passed')
+    click('file');click('new');page.select_option('#template','feature');click('confirm')
+    feature=article_text()
+    assert page.evaluate('doc.pages.length===3 && !audit(doc).length')
+    page.evaluate('go(1,doc.articles[0].frames[1])')
+    click('compare');assert page.locator('#variants canvas').count()==4
+    page.select_option('#comparePage','2')
+    page.locator('#variants label').nth(3).click();click('confirm')
+    assert page.evaluate('articleFrames(doc,doc.articles[0]).every(({f})=>f.cols===3&&f.vertical)')
+    click('undo');assert article_text()==feature
+    set_number('a.indent',2);set_number('a.after',4)
+    page.select_option('[data-k="f.font"]','sans')
+    set_number('f.size',13)
+    click('articleStyle')
+    assert page.evaluate('articleFrames(doc,doc.articles[0]).every(({f})=>f.size===13&&f.font==="sans")')
+    assert page.evaluate('!!articleLayouts.get(doc.articles[0]).remaining')
+    click('export');click('confirm')
+    assert page.locator('#log').inner_text().startswith('未配置')
+    click('close')
+    page.locator('[data-a^="articleMore:"]').click()
+    assert article_text()==feature
+    page.evaluate('go(1,doc.articles[0].frames[1])')
+    wrapped='articleFrames(doc,doc.articles[0])[1].f.text'
+    before=page.evaluate(wrapped)
+    # Click the wrapped image through a selected text frame.
+    sheet=page.locator('[data-page="1"]').bounding_box()
+    page.mouse.click(sheet['x']+sheet['width']*.7,sheet['y']+sheet['height']*.27)
+    assert page.evaluate('itemOf().wrap')
+    set_number('f.h',20)
+    assert page.evaluate(wrapped)!=before and article_text()==feature
+    page.select_option('[data-k="f.fit"]','contain')
+    set_number('f.h',64);wide=page.evaluate(wrapped)
+    with page.expect_file_chooser() as fc:click('replace')
+    fc.value.set_files({'name':'wide.png','mimeType':'image/png','buffer':page.screenshot(clip={'x':0,'y':0,'width':480,'height':100})})
+    page.wait_for_function('Object.keys(doc.assets).length===1')
+    assert article_text()==feature and page.evaluate(wrapped)!=wide
+    saved_feature=download('save','linked.folio.json')
+    page.set_input_files('#openInput',str(saved_feature))
+    page.wait_for_function('at===0&&!sel')
+    assert article_text()==feature
+    page.wait_for_function('revision===savedRev')
+    page.reload();page.wait_for_function('started')
+    assert article_text()==feature
+    page.evaluate('go(1,doc.articles[0].frames[1])')
+    click('unlink');click('confirm')
+    assert page.evaluate('!itemOf().text&&!articleFor(doc,itemOf())&&doc.articles[0].text')==feature
+    click('link');page.select_option('#linkTarget',index=1);click('confirm')
+    assert article_text()==feature
+    click('doc');page.locator('[data-a^="articlePlace:"]').click()
+    click('articleOrder');click('moveFrame:1:1');click('confirm')
+    assert article_text()==feature
+    click('remove');assert article_text()==feature
+    print('Article comparison, paragraph settings, overflow, image resize/replacement, relinking, save and draft recovery passed')
+    click('file');click('new');click('confirm')
+    click('flow');page.uncheck('#linked');page.fill('#story',story);click('confirm')
+    assert page.evaluate('!doc.articles')
+    page.evaluate('go(0,doc.pages[0].items[0].id)')
+    click('link');page.select_option('#linkPage','2')
+    assert page.locator('#linkChoices label:visible').count()==1
+    click('confirm')
+    assert article_text()==story
+    print('Independent pagination and opt-in linking of 1.0 threads passed')
     page.set_input_files('#openInput',str(saved))
     page.wait_for_function('doc.pages.length===8 && doc.cover')
     click('page:2');click('order')

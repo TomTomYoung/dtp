@@ -166,6 +166,37 @@ body.preview .mobileOnly{display:none!important}
 #outputTypes button{padding-inline:5px}
 #panel .field + button{margin-top:12px}
 @media(max-width:475px){#outputTypes button{min-width:30%}.dialogtop,.actions,.body{padding:12px}}
+
+/* Article controls and live layout comparison */
+#articleNav{margin-bottom:9px}
+#articleNav button,.articleRow button{min-height:27px;padding:3px 7px;font-size:12px;color:var(--accent)}
+#articleCount{font-size:11px;font-variant-numeric:tabular-nums}
+#overflowNote:not(:empty){font-size:12px;color:#a64021;background:#fff2e9;padding:6px 9px;border-radius:6px}
+.articleRow{padding:10px 0;margin:0 0 10px;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.articleRow small{display:block;margin:3px 0 7px}
+#panel [data-a=link],#panel [data-a^=articleMore],#panel [data-a=articleStyle]{padding:6px 3px;font-size:13px}
+#panel [data-a=articleStyle]{margin-top:12px}
+#linkChoices{max-height:38vh;overflow:auto}
+#linkChoices input{flex:none}
+#linkChoices span,#frameOrder span{overflow-wrap:anywhere}
+#frameOrder>.line{padding:9px 0;border-bottom:1px solid var(--border)}
+dialog:has(#variants){width:min(1040px,96vw)}
+dialog:has(#articleTitle){width:min(760px,94vw)}
+#articleTitle+textarea,#dialog:has(#articleTitle) textarea{height:46vh}
+#comparePage{width:110px}
+#variants{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:14px}
+#variants label{cursor:pointer;border-radius:9px;border:2px solid transparent;background:var(--desk);padding:10px}
+#variants label:has(:checked){background:var(--tint);border-color:var(--accent)}
+#variants canvas{display:block;width:100%;object-fit:contain;height:min(42vh,30vw);margin-bottom:10px}
+#variants small{font-size:12px}
+#variants input[type=radio]{display:inline-block;width:15px;min-height:15px;accent-color:var(--accent);padding:0;margin:0}
+@media(max-width:820px){#variants{grid-template-columns:repeat(2,minmax(0,1fr))}#variants canvas{height:24vh}}
+#panel>section:first-child>.line>.row{gap:2px}
+#panel>section:first-child>.line>.row button{padding:5px}
+#panel>section:first-child>.line h3{white-space:nowrap;font-size:13px}
+#panel [data-a^=articlePlace]{margin-top:6px}
+.overset{color:#9b3c17;background:#fff6e4;padding:9px 10px;border-radius:6px}
+@media(max-width:1050px){#panel>section:first-child>.line>.row button{padding:3px}#panel [data-a^=articleMore]{font-size:12px}}
 </style>
 </head>
 <body>
@@ -376,6 +407,7 @@ function sample(){
 }
 function preset(type,format,title){
  if(type==='sample')return sample();
+ if(type==='feature')return featureSample();
  let b=book(title||undefined,format),{w,h}=b,L=w-28;
  if(type==='book'||type==='novel'){
   const v=type==='novel';b.rtl=v;b.folioNum=true;
@@ -408,9 +440,11 @@ function validate(d){
   for(const f of p.items){
    checkId(f.id);if(!['text','image','rect','oval','line'].includes(f.type)||!color(f.color)||!ok(f.x)||!ok(f.y)||!ok(f.w,.1)||!ok(f.h,.1)||!ok(f.angle,-360,360)||!ok(f.opacity,0,100)||!['h1','h2','p','skip','img'].includes(f.role))bad();
    if(f.type==='text'&&(!Object.hasOwn(fonts,f.font)||typeof f.text!=='string'||!ok(f.size,3,400)||!ok(f.gap,0,100)||!Number.isInteger(f.cols)||!ok(f.cols,1,6)||!ok(f.leading,.7,5)||!ok(f.tracking,-2,40)))bad();
+   if(f.type==='image'&&((f.wrap!==undefined&&typeof f.wrap!=='boolean')||(f.wrapGap!==undefined&&!ok(f.wrapGap,0,50))))bad();
    if(f.type==='image'&&(!['cape','bay','isle','dusk'].includes(f.src)&&!Object.hasOwn(d.assets,f.src)||!ok(f.fx,0,100)||!ok(f.fy,0,100)||typeof f.alt!=='string'))bad()
   }
  }
+ checkArticles(d,checkId,ok,bad);
  return d
 }
 
@@ -427,47 +461,106 @@ const glyphs=s=>Array.from(seg.segment(s),o=>o.segment);
 const fontOf=(f,px)=>(f.italic?'italic ':'')+(f.bold?'700 ':'400 ')+px+'px '+fonts[f.font];
 const openMark=/[（「『【〈《〔［“‘(]$/,closeMark=/^[、。，．）」』】〉》〕］”’!?！？：；ぁぃぅぇぉっゃゅょー,.%)…]/;
 const linesCache=new Map();
+// One grapheme stream per article, shared across all rows, columns and frames.
+// Offsets use JS string indices so concatenating the slices reproduces the source.
+function textCursor(text){
+ const iterator=seg.segment(text)[Symbol.iterator](),pending=[];
+ return {
+  text,offset:0,
+  next(){return pending.pop()??iterator.next().value?.segment},
+  unread(g){pending.push(g)}
+ }
+}
+const frameLayouts=new WeakMap(),articleLayouts=new WeakMap();
 function typeset(f){
+ const linked=frameLayouts.get(f);
+ if(linked)return linked;
  let key=JSON.stringify([f.text,f.w,f.h,f.size,f.font,f.leading,f.tracking,f.gap,f.cols,f.vertical,f.bold,f.italic,f.align]);
  if(linesCache.has(key))return linesCache.get(key);
- const v=f.vertical,em=f.size*PT,step=em*f.leading,space=f.tracking*PT,cols=f.cols;
- const span=((v?f.h:f.w)-(cols-1)*f.gap)/cols,rows=Math.max(0,Math.floor(((v?f.w:f.h)-em+.00001)/step)+1);
- let lines=[],used=0,over=false;
- measure.font=fontOf(f,100);
- const widths=new Map();
- function width(g){if(v)return em;if(!widths.has(g))widths.set(g,measure.measureText(g).width*em/100);return widths.get(g)}
- let s=f.text, index=0, count=0, iterator=seg.segment(s)[Symbol.iterator]();
- let current=iterator.next(),queue=[];
- while((queue.length||!current.done)&&count<rows*cols){
-  let line=[],l=0,hard=false;
-  while(queue.length||!current.done){
-   let g;
-   if(queue.length)g=queue.shift();else{g=current.value.segment;current=iterator.next()}
-   if(g.includes('\n')){hard=true;used+=g.length;break}
-   let a=width(g);
-   if(l+a+(line.length?space:0)>span+.0001){
-    if(!line.length){over=true;queue.unshift(g);break}
-    queue.unshift(g);
-    if(line.length>1&&(closeMark.test(g)||openMark.test(line.at(-1).g))){
-     let last=line.pop();l-=last.width+space;used-=last.g.length;queue.unshift(last.g)
-    }
-    if(line.length>3&&/[A-Za-z]/.test(g)&&/[A-Za-z]/.test(line.at(-1).g)){
-     let n=line.findLastIndex(o=>!/[A-Za-z]/.test(o.g));
-     if(n>=0)while(line.length>n+1){let last=line.pop();l-=last.width+space;used-=last.g.length;queue.unshift(last.g)}
-    }
-    break
-   }
-   if(line.length)l+=space;
-   line.push({g,width:a,offset:l});l+=a;used+=g.length;
-   if(line.length>6000){over=true;break}
-  }
-  if(over)break;
-  const start=(f.align==='right'?span-l:f.align==='center'?(span-l)/2:0)+Math.floor(count/rows)*(span+f.gap);
-  lines.push({line,start,cross:count%rows*step});count++
- }
- const result={lines,used,overflow:over||used<s.length,em};
+ const result=composeFrame(f,textCursor(f.text));
  if(linesCache.size>=400)linesCache.clear();
  linesCache.set(key,result);return result
+}
+
+// Project the visible image rectangle into the text frame's local axes. A
+// rotated image is excluded conservatively by its bounding rectangle.
+function wrapAreas(f,p){
+ const areas=[],a=f.angle*Math.PI/180,c=Math.cos(a),s=Math.sin(a);
+ for(const img of p.items){
+  if(img.type!=='image'||img.hide||!img.wrap||!img.opacity)continue;
+  const b=img.angle*Math.PI/180,t=b-a,C=Math.abs(Math.cos(t)),S=Math.abs(Math.sin(t));
+  let {w,h}=img,ox=0,oy=0;
+  if(img.fit==='contain'){
+   const src=getPhoto(img),r=Math.min(w/src.width,h/src.height);
+   w=src.width*r;h=src.height*r;
+   ox=(img.w-w)*(img.fx/100-.5);oy=(img.h-h)*(img.fy/100-.5)
+  }
+  const dx=img.x+img.w/2+ox*Math.cos(b)-oy*Math.sin(b)-f.x-f.w/2;
+  const dy=img.y+img.h/2+ox*Math.sin(b)+oy*Math.cos(b)-f.y-f.h/2;
+  const x=f.w/2+dx*c+dy*s,y=f.h/2-dx*s+dy*c,gap=img.wrapGap??2;
+  const rx=(w*C+h*S)/2+gap,ry=(w*S+h*C)/2+gap;
+  if(x+rx<=0||y+ry<=0||x-rx>=f.w||y-ry>=f.h)continue;
+  areas.push(f.vertical?[y-ry,y+ry,f.w-x-rx,f.w-x+rx]:[x-rx,x+rx,y-ry,y+ry])
+ }
+ return areas
+}
+function freeSegments(start,end,cross,em,areas){
+ let slots=[[start,end]];
+ for(const [l,r,t,b] of areas){
+  if(t>=cross+em||b<=cross)continue;
+  const rest=[];
+  for(const [x,y] of slots){
+   if(l>x)rest.push([x,Math.min(l,y)]);
+   if(r<y)rest.push([Math.max(r,x),y])
+  }
+  slots=rest
+ }
+ return slots
+}
+function composeFrame(f,stream,areas=[],style={}){
+ const v=f.vertical,em=f.size*PT,step=em*f.leading,space=f.tracking*PT,cols=f.cols;
+ const span=((v?f.h:f.w)-(cols-1)*f.gap)/cols,extent=v?f.w:f.h;
+ const lines=[],startOffset=stream.offset,{text}=stream;
+ const widths=new Map();
+ measure.font=fontOf(f,100);
+ function width(g){if(v)return em;if(!widths.has(g))widths.set(g,measure.measureText(g).width*em/100);return widths.get(g)}
+ for(let col=0;span>0&&col<cols&&stream.offset<text.length;col++){
+  const base=col*(span+f.gap);
+  for(let cross=0;cross+em<=extent+.00001&&stream.offset<text.length;cross+=step){
+   for(const [x,y] of freeSegments(base,base+span,cross,em,areas)){
+    const paragraph=!stream.offset||text[stream.offset-1]==='\n';
+    const indent=paragraph?(style.indent||0)*em:0,available=y-x-indent;
+    if(available<=0)continue;
+    const line=[];
+    let l=0,hard=false;
+    function rewind(){
+     const last=line.pop();l=last.offset-space;
+     stream.offset-=last.g.length;stream.unread(last.g)
+    }
+    while(stream.offset<text.length){
+     const g=stream.next();
+     if(g.includes('\n')){hard=true;stream.offset+=g.length;break}
+     const a=width(g),offset=l+(line.length?space:0);
+     if(offset+a>available+.0001){
+      stream.unread(g);
+      if(line.length>1&&(closeMark.test(g)||openMark.test(line.at(-1).g)))rewind();
+      if(line.length>3&&/[A-Za-z]/.test(g)&&/[A-Za-z]/.test(line.at(-1).g)){
+       const n=line.findLastIndex(o=>!/[A-Za-z]/.test(o.g));
+       if(n>=0)while(line.length>n+1)rewind()
+      }
+      break
+     }
+     line.push({g,width:a,offset});l=offset+a;stream.offset+=g.length
+    }
+    if(!line.length&&!hard)continue;
+    const start=x+indent+(f.align==='right'?available-l:f.align==='center'?(available-l)/2:0);
+    lines.push({line,start,cross,hard});
+    if(hard){cross+=(style.after||0)*PT;break}
+    if(stream.offset===text.length)break
+   }
+  }
+ }
+ return {lines,used:stream.offset-startOffset,overflow:stream.offset<text.length,em,start:startOffset,end:stream.offset}
 }
 function drawText(c,f){
  let {lines,em}=typeset(f);c.fillStyle=f.color;
@@ -529,6 +622,12 @@ function audit(d,kdp=false,bleed=false,first=+(kdp&&d.cover)){
  if(!d.author.trim())warn(-1,'著者名が未入力です');
  if(kdp&&n<24)warn(-1,'本文が24ページ未満です。KDPの判型・印刷条件を確認してください');
  if(kdp&&n%2)warn(-1,'本文が奇数ページです。最終ページの追加を検討してください');
+ for(const a of d.articles||[]){
+  const remaining=articleLayouts.get(a)?.overset??glyphs(a.text).length;
+  if(!remaining)continue;
+  const last=articleFrames(d,a).findLast(({f})=>!f.hide);
+  if(!last||last.i>=first)warn(last?.i??-1,(a.title||'無題の記事')+'　'+(last?'文字あふれ':'未配置')+' '+remaining+' 文字')
+ }
  const gutter=n<=150?9.6:n<=300?12.7:n<=500?15.9:n<=700?19.1:22.3;
  for(let i=first;i<d.pages.length;i++){
   const p=d.pages[i],b=bleedFor(d,i,bleed?'kdp':'none',first);
@@ -538,8 +637,10 @@ function audit(d,kdp=false,bleed=false,first=+(kdp&&d.cover)){
    if(f.hide)continue;
    let {x,y,w,h}=f;
    if(f.type==='text'){
-    if(typeset(f).overflow)notes.add('文字あふれ');
-    if(!f.text.trim())notes.add('空のテキスト枠');
+    if(!frameLayouts.has(f)){
+     if(typeset(f).overflow)notes.add('文字あふれ');
+     if(!f.text.trim())notes.add('空のテキスト枠')
+    }
     if(f.size<7&&kdp)notes.add('7 pt 未満の文字');
     const a=f.angle*Math.PI/180,dx=(Math.abs(w*Math.cos(a))+Math.abs(h*Math.sin(a))-w)/2,dy=(Math.abs(h*Math.cos(a))+Math.abs(w*Math.sin(a))-h)/2;
     let l=x-dx,r=d.w-x-w-dx,t=y-dy,bt=d.h-y-h-dy,odd=Boolean((i-first)%2)!==!!d.rtl;
@@ -582,6 +683,180 @@ function drawCover(c,panels){
  }
 }
 
+// The ordered list of frame IDs is the only link. A frame can belong to one
+// article. Its text is a compatibility snapshot for Folio 1.0 readers.
+function makeArticle(title,text,frames,auto=false){
+ return {id:uid(),title,text,frames:frames.map(f=>f.id),indent:0,after:0,auto}
+}
+function articleFor(d,f){
+ return f&&d.articles?.find(a=>a.frames.includes(f.id))
+}
+function frameIndex(d){
+ const index=new Map();
+ d.pages.forEach((p,i)=>p.items.forEach(f=>{
+  if(f.type==='text')index.set(f.id,{f,p,i})
+ }));
+ return index
+}
+function articleFrames(d,a){
+ const index=frameIndex(d);
+ return a.frames.map(id=>index.get(id)).filter(Boolean)
+}
+function checkArticles(d,checkId,ok,bad){
+ if(!Object.hasOwn(d,'articles'))return;
+ if(!Array.isArray(d.articles))bad();
+ const index=frameIndex(d);
+ for(const a of d.articles){
+  if(!a||typeof a.title!=='string'||typeof a.text!=='string'||!Array.isArray(a.frames)||
+    typeof a.auto!=='boolean'||!ok(a.indent,0,5)||!ok(a.after,0,100))bad();
+  checkId(a.id);
+  for(const id of a.frames){
+   if(!['p','skip'].includes(index.get(id)?.f.role))bad();
+   index.delete(id)
+  }
+ }
+}
+const textProperties=['font','size','leading','tracking','bold','italic','align','vertical','cols','gap','color'];
+function textStyle(f){
+ return Object.fromEntries(textProperties.map(key=>[key,f[key]]))
+}
+function continuationFrame(d,model){
+ const m=d.margin,w=d.w-2*m,h=d.h-2*m;
+ if(w<10||h<10)return null;
+ return txt(m,m,w,h,model.size,'',{...textStyle(model),role:model.role})
+}
+function distribute(a,entries){
+ const stream=textCursor(a.text);
+ let last;
+ for(const {f,areas} of entries){
+  const layout=f.hide?{used:0,lines:[],em:f.size*PT,start:stream.offset,end:stream.offset}:
+   composeFrame(f,stream,areas,a);
+  f.text=a.text.slice(layout.start,layout.end);
+  layout.articleId=a.id;layout.overflow=false;
+  frameLayouts.set(f,layout);
+  if(!f.hide)last=layout
+ }
+ if(last)last.overflow=stream.offset<a.text.length;
+ return stream
+}
+// Only generate continuation pages when explicitly requested by the editor.
+// Opening, painting, exporting and undo must never add pages.
+function extendArticle(d,a,entries,stream){
+ const tail=entries.at(-1);
+ const model=entries.findLast(e=>!e.f.hide)?.f;
+ if(!model||stream.offset===a.text.length)return 0;
+ const extra=[];
+ while(stream.offset<a.text.length&&extra.length<500){
+  const f=continuationFrame(d,model);
+  if(!f)break;
+  const layout=composeFrame(f,stream,[],a);
+  if(!layout.used)break;
+  f.text=a.text.slice(layout.start,layout.end);
+  layout.articleId=a.id;frameLayouts.set(f,layout);
+  const p=page(a.title||'本文',[f]);p.toc=false;
+  extra.push(p);a.frames.push(f.id)
+ }
+ if(extra.length){
+  frameLayouts.get(model).overflow=false;
+  for(const p of extra.slice(0,-1))frameLayouts.get(p.items[0]).overflow=false;
+  d.pages.splice(d.pages.indexOf(tail.p)+1,0,...extra);
+  for(const p of extra)entries.push({p,f:p.items[0],areas:[]})
+ }
+ return extra.length
+}
+function reflow(d,grow=false){
+ if(!d.articles?.length)return 0;
+ const index=frameIndex(d);
+ let count=0;
+ for(const a of d.articles){
+  // Moving a page changes reading order. Stacking changes within the page do not.
+  const entries=a.frames.map(id=>index.get(id)).filter(Boolean).sort((l,r)=>l.i-r.i);
+  a.frames=entries.map(e=>e.f.id);
+  const extend=grow===a.id||(grow===true&&a.auto),previous=articleLayouts.get(a);
+  // Moving an image only invalidates articles with a changed wrap rectangle.
+  // Keep this transient state out of snapshots and saved projects.
+  for(const e of entries)e.areas=wrapAreas(e.f,e.p);
+  const geometry=JSON.stringify([a.indent,a.after,entries.map(({f,areas})=>[
+   f.id,f.hide,f.w,f.h,f.vertical,f.cols,f.gap,f.size,f.tracking,f.leading,f.font,f.bold,f.italic,f.align,areas
+  ])]);
+  if(previous?.text===a.text&&previous.geometry===geometry&&!(extend&&previous.remaining)&&
+    entries.every(({f},i)=>previous.frames[i]===f&&previous.slices[i]===f.text))continue;
+  const stream=distribute(a,entries);
+  const added=extend?extendArticle(d,a,entries,stream):0;
+  count+=added;
+  const remaining=a.text.length-stream.offset;
+  const overset=remaining?glyphs(a.text.slice(stream.offset)).length:0;
+  const total=entries.reduce((sum,{f})=>sum+frameLayouts.get(f).lines.reduce((n,l)=>n+l.line.length+Number(l.hard),0),overset);
+  articleLayouts.set(a,{placed:stream.offset,remaining,overset,total,text:a.text,
+   geometry:added?null:geometry,frames:entries.map(e=>e.f),slices:entries.map(e=>e.f.text)})
+ }
+ return count
+}
+function unlinkFrame(d,a,f){
+ frameLayouts.delete(f);
+ a.frames.splice(a.frames.indexOf(f.id),1);
+ f.text=a.frames.length?'':a.text;
+ if(!a.frames.length)d.articles.splice(d.articles.indexOf(a),1)
+}
+function linkFrames(d,a,frames){
+ const owners=new Map(d.pages.flatMap(p=>p.items.map(f=>[f,p])));
+ for(const f of frames){
+  a.text+=f.text;
+  a.frames.push(f.id);
+  const p=owners.get(f);
+  delete p.thread;delete p.part
+ }
+}
+function splitManuscript(text,vertical,size,cols,leading,d=doc){
+ const model=txt(0,0,1,1,size,'',{vertical,cols,leading});
+ const result=[],thread=uid(),stream=textCursor(text.replace(/\r\n?/g,'\n'));
+ while(stream.offset<stream.text.length){
+  if(result.length===500)throw Error('1回の流し込みは500ページまでです。原稿を分けてください。');
+  const f=continuationFrame(d,model);
+  if(!f)throw Error('余白を小さくしてください。');
+  const {start,end,used}=composeFrame(f,stream);
+  if(!used)throw Error('文字が入りません。段数・余白・サイズを小さくしてください。');
+  f.text=stream.text.slice(start,end);
+  const p=page(Array.from(f.text.trim()).slice(0,18).join('')||'本文',[f]);
+  p.toc=!result.length;p.thread=thread;p.part=result.length;result.push(p)
+ }
+ return result
+}
+
+// A self-contained sample using the built-in coastal illustrations.
+function featureSample(){
+ const d=book('異世界雑誌　四月号');
+ const text=`船着き場の時計は、長い針が二本とも下を向いていた。六時半かと思って桟橋へ走ると、綱をほどいていた船頭が笑った。「上の町から来たのかい。あれは海の深さだよ」
+ここは港町トルネア。石段を一段下りるたび、欠けた角に青い釉薬が光る。青があと三つ水に隠れたら、いちばん下の市場へ船が出る。桟橋の柱には子どもの背丈ほどの線が何本も引いてあって、一番新しい線に、昨日の日付と魚の絵が添えてあった。
+乗客は私を入れて七人。籠に卵を詰めた娘が、私の足もとへそっと藁の束を差し入れた。「帰りに使うから、踏んで平らにしといてね」。代わりに卵をひとつくれた。まだ温かい。
+水門の下をくぐると、帆は畳まれた。船頭が天井から垂れた輪に鉤をかけ、ぐいと引く。そのたびに船は一軒分ずつ進んだ。両側に並んでいるのは店の二階だ。一階はどうしたのかと尋ねたら、窓から顔を出したパン屋が下を指さした。水の中に、白い石を敷いた道が見えた。
+朝の商いは二階で始まる。パンは柄の長い網で渡し、代金は空になった網に入れて返す。向かいの窓からも網が伸びてきて、私の鼻先で二本が絡まった。パン屋は慣れた手つきで網をひねり、片方に丸パンを、もう片方に釣り銭を落とした。
+突き当たりの広場では、船が三重に輪を描いていた。真ん中は魚屋、次が料理屋、いちばん外がお客の船。注文は舟板を叩いて知らせる。二度なら焼き魚、三度なら汁物だ。うっかり踵を鳴らした私のところには、小さな椀が二つ届いた。
+ひとつを隣の娘に渡すと、娘はさっきの卵を私の椀の縁で割った。黄身は濃い橙色で、熱い汁の上でゆっくり固まっていく。「これを食べに来たんじゃないの？」。取材のつもりだったが、明日ならそう答えると思う。
+やがて鐘が一度鳴った。船頭たちは同時に櫂を持ち上げた。耳を澄ますと、水の下から、ざらざらと砂を引く音がする。水門が開いたのだ。建物の壁に沿って細い泡の筋が走り、さっきまで水底にあった道が、白く、少しずつ浮かんできた。
+市が引けるのを待っていると、娘が足もとの藁を回収しに来た。平たくなった束を半分に切り、濡れた石段に敷く。その上を卵の籠を抱えた子どもたちが駆け下りた。最後の一人が通ると、娘は藁を丸めて肩に担いだ。「帰りの船？　ここからは歩きだよ」
+さっきパンを買った窓の下に、緑の扉が現れていた。扉の前でパン屋が長靴に履き替えている。窓から私に伸ばしたあの網で、今度は排水溝にたまった海藻をすくっていた。道を挟んで魚屋も料理屋も店を開ける。なるほど、これからが一階の朝なのだ。
+宿に戻って靴を脱ぐと、底の溝から小さな銀貨が一枚落ちた。さっきの釣り銭だろうか。よく見れば、両面に魚が一匹ずつ刻んである。宿の主人はそれをつまみ上げ、私の手のひらに裏返した。「明日の乗船券だ。あんた、もう常連だね」`;
+ const body=(y,h,cols=2)=>txt(14,y,120,h,10.9,'',{cols,gap:6,leading:1.65});
+ const frames=[body(97,87),body(33,150),body(33,114)];
+ const running=(n,kicker)=>[label(14,12,78,8,'PORTS    /    04     +     TORNEA',{color:orange}),label(92,12,42,8,'0'+n+'    /    03',{align:'right'}),
+  box(14,20,120,.35,blue),box(14,190,120,.25,blue),label(14,194,100,7,kicker,{font:'sans',tracking:.6})];
+ d.author='異世界雑誌 編集部';
+ d.pages=[
+  page('船で行って、歩いて帰る市',[...running(1,'異世界雑誌　四月号　　港の特集'),photo('bay',14,25,120,43,'水門へ向かう朝の船'),
+   head(13,74,125,15,23,'船で行って、歩いて帰る市',{tracking:.5}),label(14,87,114,8,'トルネア通信　　水位で変わる二つの朝',{font:'sans',color:orange}),frames[0]],paper),
+  page('水路の商い',[...running(2,'異世界雑誌　四月号　　港の特集'),frames[1],
+   photo('isle',77,33,57,54,'市場へ向かう帆船と岬',{wrap:true,wrapGap:3})],paper),
+  page('港の歩き方',[...running(3,'異世界雑誌　四月号　　港の特集'),frames[2],
+   photo('dusk',14,98,57,49,'日暮れの港を出る船',{wrap:true,wrapGap:3}),
+   box(14,153,120,31,blue),head(20,158,100,9,12,'旅の手引き',{role:'h2',color:'#ffdf9b'}),
+   txt(20,168,108,14,9.7,'朝船は青い印が三つ沈んだら出航。帰りは石畳を歩きます。底の滑りにくい靴でお出かけください。',{color:paper})],paper)
+ ];
+ d.pages[1].toc=d.pages[2].toc=false;
+ d.articles=[{...makeArticle(d.pages[0].title,text,frames),indent:1,after:2}];
+ reflow(d);return d
+}
+
 const utf=s=>new TextEncoder().encode(s);
 function bytes(url){return Uint8Array.from(atob(url.split(',')[1]),x=>x.charCodeAt(0))}
 function binary(n,l=4){return Uint8Array.from({length:l},(_,i)=>n>>>(8*i)&255)}
@@ -602,7 +877,27 @@ function zip(entries,type='application/zip'){
 const pause=()=>new Promise(r=>setTimeout(r,0));
 function jpeg(canvas,q=.94){const url=canvas.toDataURL('image/jpeg',q);if(!url.startsWith('data:image/jpeg'))throw Error('画像化に失敗しました。');return url}
 function raster(d,i,long=2400){return paintPage(d,i,long/Math.max(d.w,d.h))}
-function contentText(p){return reading(p).map(f=>f.type==='text'?f.text:f.alt).filter(Boolean).join('\n')}
+// Join only consecutive visible ranges, preserving explicit TOC breaks,
+// independent headings, images, skipped frames and custom reading order.
+function readingRuns(pages){
+ let previous;
+ return pages.map(p=>{
+  if(p.toc||p.thread)previous=null;
+  const items=[];
+  for(const f of reading(p)){
+   const layout=frameLayouts.get(f);
+   if(layout&&previous&&layout.articleId===previous.id&&layout.start===previous.end){
+    previous.item.text+=f.text;previous.end=layout.end
+   }else if(layout){
+    const item={...f};
+    items.push(item);previous={id:layout.articleId,end:layout.end,item}
+   }else{items.push(f);previous=null}
+  }
+  if(p.thread)previous=null;
+  return items
+ })
+}
+function contentText(p){return readingRuns([p])[0].map(f=>f.type==='text'?f.text:f.alt).filter(Boolean).join('\n')}
 async function makePDF(d,{mode='none',first=0,dpi=300}={},progress=()=>{}){
  const chunks=[],offsets=[0],N=d.pages.length-first;
  if(N<=0)throw Error('本文ページがありません。');
@@ -644,6 +939,7 @@ async function makeEpub(d,fixed=false,vertical=false,progress=()=>{}){
  const xhtml=(title,body,extra='')=>xdecl+'<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="'+lang+'" lang="'+lang+'"><head><title>'+xml(title)+'</title><link rel="stylesheet" type="text/css" href="layout.css"/>'+extra+'</head><body>'+body+'</body></html>';
  add('css','layout.css','text/css',fixed?'html,body{margin:0;padding:0}img{display:block;width:100%;height:auto}':'img{max-width:100%;max-height:95vh}figure{text-align:center;margin:1em 0}p{line-height:1.7;margin:0 0 .45em}h1,h2{break-after:avoid}'+(vertical?'html{-webkit-writing-mode:vertical-rl;writing-mode:vertical-rl}':''));
  const resources=new Map();
+ const runs=!fixed&&d.articles?.length?readingRuns(d.pages.map((p,i)=>i===0&&d.cover?{...p,items:[]}:p)):null;
  for(let i=0;i<d.pages.length;i++){
   progress(i+1,d.pages.length);await pause();
   let p=d.pages[i],n=i+1,title=p.title||'ページ '+n,path='p'+n+'.xhtml',body='',extra='';
@@ -669,7 +965,7 @@ async function makeEpub(d,fixed=false,vertical=false,progress=()=>{}){
    body='<div'+(isCover?' epub:type="cover"':'')+'><img src="'+id+'.jpg" alt="'+xml(contentText(p)||title)+'"/></div>';
    canvas.width=1;
   }else{
-   for(let f of reading(p)){
+   for(let f of (runs&&!p.thread?runs[i]:reading(p))){
     if(f.hide||f.role==='skip')continue;
     if(f.type==='text'){
      let tag=['h1','h2'].includes(f.role)?f.role:'p';
@@ -789,6 +1085,7 @@ function updateUI(){
  view.style.cursor=mode==='pan'?'grab':'default';
 }
 function rail(reveal=false){
+ clearTimeout(thumbnailTimer);
  const r=$('#rail'),foot=$('#leftfoot'),prev=r.scrollTop;
  if(leftTab==='pages'){
   const width=Math.max(43,Math.min((r.clientWidth-48)/2,143*doc.w/doc.h));
@@ -847,6 +1144,7 @@ function panelView(keep=false){
  if(rightTab==='doc'){
   panel.innerHTML=section('書誌情報','spread',str('d.title','タイトル',d.title)+str('d.author','著者',d.author)+select('d.lang','言語',{ja:'日本語',en:'English'},d.lang))+
    section('製本・ページ設定','settings',tabs({'ltr':'左綴じ','rtl':'右綴じ'},d.rtl?'rtl':'ltr')+check('d.cover','先頭を表紙として扱う',d.cover)+check('d.folioNum','ノンブルを自動で振る',d.folioNum))+
+   articleList(d)+
    section('書き出し前の確認','check',btn('check','プリフライト','','outline full')+'<p class="hint">目次には各ページのタイトルを使います。リフロー版の順序は各ページで調整できます。</p>');
  }else if(!f){
   panel.innerHTML=section('ページ '+(at+1),'page',str('p.title','ページタイトル',p.title)+check('p.toc','EPUB の目次に含める',p.toc))+
@@ -854,19 +1152,21 @@ function panelView(keep=false){
    section('ガイド','guide',guidesUI)+section('背景色','palette',color('p.bg',p.bg))+
    section('ページ操作','copy',group(btn('dupPage','複製','copy','outline'),btn('delPage','削除','trash','outline danger'))+btn('order','EPUB の読み順','flow','outline full'));
  }else{
-  const edit=f.type==='text'?section('テキスト','type','<textarea aria-label="テキスト" data-k="f.text">'+xml(f.text)+'</textarea><div class="line"><small>'+f.text.length+' 文字</small>'+btn('editText','拡大編集','edit')+'</div>'+
+  const article=articleFor(d,f);
+  const edit=f.type==='text'?textPanel(f,article)+section(article?'この枠の書式':'書式','type',
    select('f.font','フォント',{serif:'明朝体',sans:'ゴシック体',latin:'Georgia / Serif',ui:'Arial / Sans',mono:'等幅'},f.font)+
    group(num('f.size','サイズ',f.size,'pt',3,400),num('f.leading','行送り',f.leading,'倍',.7,5,.05))+
    tabs({'horizontal':'横書き','vertical':'縦書き'},f.vertical?'vertical':'horizontal')+
    '<div class="tabbar">'+btn('bold','<b>B</b>','',f.bold?'active':'','太字')+btn('italic','<em>I</em>','',f.italic?'active':'','斜体')+['left','center','right'].map((a,j)=>btn('align:'+a,'',a,f.align===a?'active':'',['行頭揃え','中央揃え','行末揃え'][j])).join('')+'</div>'+
-   group(num('f.tracking','字間',f.tracking,'pt',-2,40),num('f.cols','段数',f.cols,'段',1,6,1),num('f.gap','段間',f.gap,'mm',0,100))+color('f.color',f.color)):
-   f.type==='image'?section('画像','image',btn('replace','画像を差し替え','image','outline full')+select('f.fit','配置方法',{cover:'枠を埋める',contain:'全体を表示'},f.fit)+group(num('f.fx','横位置',f.fx,'%',0,100),num('f.fy','縦位置',f.fy,'%',0,100))+str('f.alt','代替テキスト',f.alt)+btn('fill','塗り足しまで広げる','','outline full')):section(names[f.type],'shape',color('f.color',f.color));
+   group(num('f.tracking','字間',f.tracking,'pt',-2,40),num('f.cols','段数',f.cols,'段',1,6,1),num('f.gap','段間',f.gap,'mm',0,100))+color('f.color',f.color)+(article?btn('articleStyle','全枠にこの書式を適用','','outline full'):'')):
+   f.type==='image'?section('画像','image',btn('replace','画像を差し替え','image','outline full')+select('f.fit','配置方法',{cover:'枠を埋める',contain:'全体を表示'},f.fit)+group(num('f.fx','横位置',f.fx,'%',0,100),num('f.fy','縦位置',f.fy,'%',0,100))+check('f.wrap','本文を回り込ませる',!!f.wrap)+(f.wrap?num('f.wrapGap','画像と本文の間隔',f.wrapGap??2,'mm',0,50):'')+str('f.alt','代替テキスト',f.alt)+btn('fill','塗り足しまで広げる','','outline full')):section(names[f.type],'shape',color('f.color',f.color));
   panel.innerHTML='<section><div class="line"><h3>'+names[f.type]+'</h3><div class="row">'+btn('lock:'+f.id,'',f.lock?'lock':'unlock','','ロック切替')+btn('duplicate','','copy','','複製')+btn('remove','','trash','danger','削除')+btn('deselect','','close','','選択解除')+'</div></div></section>'+
    (f.lock?'<section>'+btn('lock:'+f.id,'ロックを解除','unlock','outline full')+'</section>':edit+
    section('位置とサイズ','fit',group(num('f.x','X',f.x,'mm',-2000),num('f.y','Y',f.y,'mm',-2000))+group(num('f.w','幅',f.w,'mm',.1),num('f.h','高さ',f.h,'mm',.1))+group(num('f.angle','回転',f.angle,'°',-360,360),num('f.opacity','不透明度',f.opacity,'%',0,100))+
    group(btn('orderup','前面へ','top','outline'),btn('orderdown','背面へ','bottom','outline')))+
-   (['image','text'].includes(f.type)?section('リフロー型 EPUB','flow',select('f.role','役割',f.type==='text'?{h1:'章見出し',h2:'小見出し',p:'本文',skip:'除外'}:{img:'挿絵',skip:'除外'},f.role)+btn('order','読み順を編集','','full outline')):''))
+   (['image','text'].includes(f.type)?section('リフロー型 EPUB','flow',select('f.role','役割',f.type==='text'?(article?{p:'本文',skip:'除外'}:{h1:'章見出し',h2:'小見出し',p:'本文',skip:'除外'}):{img:'挿絵',skip:'除外'},f.role)+btn('order','読み順を編集','','full outline')):''))
  }
+ if(f&&panel.querySelector('[data-k="a.text"]'))articleStatus(articleFor(d,f),f,true);
  panel.scrollTop=keep?y:0
 }
 function render(reveal=false,keep=false){canvasView(reveal);panelView(keep);rail(reveal);updateUI()}
@@ -903,28 +1203,46 @@ function cleanAssets(){
  const used=new Set(doc.pages.flatMap(p=>p.items.filter(f=>f.type==='image').map(f=>f.src)));
  for(let id in doc.assets)if(!used.has(id))delete doc.assets[id]
 }
-function done(reveal=false,keep=false){cleanAssets();changed();render(reveal,keep)}
-function mutate(fn,reveal=false,keep=false){checkpoint();fn();done(reveal,keep)}
+function reflowEditor(grow=false){
+ const currentPage=pageOf(),added=reflow(doc,grow);
+ if(added){at=doc.pages.indexOf(currentPage);toast('続きのページを '+added+' 枚追加しました')}
+ return added
+}
+function done(reveal=false,keep=false,grow=false){cleanAssets();reflowEditor(grow);changed();render(reveal,keep)}
+function mutate(fn,reveal=false,keep=false,grow=false){checkpoint();fn();done(reveal,keep,grow)}
 function restore(forward){
  const from=forward?historyForward:historyBack,to=forward?historyBack:historyForward;
  if(!from.length)return;
- to.push(snapshot());({doc,at,sel}=from.pop());typing=null;changed();render(true)
+ to.push(snapshot());({doc,at,sel}=from.pop());typing=null;reflowEditor();changed();render(true)
 }
 function go(i,selectId=null){
  at=cl(i,0,doc.pages.length-1);sel=selectId;rightTab='prop';typing=null;render(true)
 }
 function goDelta(dir){let g=current();if(dir>0&&g.at(-1)<doc.pages.length-1)go(g.at(-1)+1);if(dir<0&&g[0]>0)go(g[0]-1)}
+let thumbnailTimer;
 function change(key,v,live=false){
- let [area,k]=key.split('.'),o=area==='d'?doc:area==='p'?pageOf():itemOf();
+ let [area,k]=key.split('.'),o=area==='d'?doc:area==='p'?pageOf():area==='a'?articleFor(doc,itemOf()):itemOf();
  if(area==='v'){if(k==='guides')guides=v;else snap=v;canvasView();updateUI();return}
  if(!o||o[k]===v)return;
  if((k==='bg'||k==='color')&&!/^#[\da-f]{6}$/i.test(v)){toast('カラーコードを #RRGGBB で指定してください');panelView(true);return}
  if(k==='format'&&!sizes[v]){panel.querySelector('[data-k="d.w"]').focus();return}
  if(!live||!typing)checkpoint();
  if(k==='format')[doc.w,doc.h]=sizes[v];else o[k]=v;
+ const grow=area==='a'?(o.auto?o.id:false):area==='f'&&growthTarget(o);
+ const added=reflowEditor(grow);
  changed();canvasView();updateUI();
  if(!live){rail();panelView(true)}
- else if(k==='text'){let meta=panel.querySelector('textarea + .line small');if(meta)meta.textContent=v.length+' 文字'}
+ else{
+  if(added)rail();
+  if(k==='text'){
+   if(area==='a'){
+    articleStatus(o,itemOf());
+    clearTimeout(thumbnailTimer);
+    if(!added)thumbnailTimer=setTimeout(()=>rail(),320)
+   }
+   else panel.querySelector('textarea + .line small').textContent=v.length+' 文字'
+  }
+ }
 }
 panel.addEventListener('input',e=>{
  let el=e.target,k=el.dataset.k;if(!k||!['textarea','text','color'].includes(el.type))return;
@@ -933,7 +1251,7 @@ panel.addEventListener('input',e=>{
 });
 panel.addEventListener('change',e=>{
  let el=e.target,k=el.dataset.k;if(!k)return;
- if(typing===el){typing=null;rail();if(el.type==='color')panelView(true);return}
+ if(typing===el){typing=null;clearTimeout(thumbnailTimer);rail();if(el.type==='color')panelView(true);return}
  let val=el.type==='checkbox'?el.checked:el.type==='number'?round(cl(Number(el.value)||0,+el.min,+el.max)):el.value;
  if(k==='f.cols')val=Math.round(val);
  if(el.type==='number')el.value=val;
@@ -943,9 +1261,13 @@ panel.addEventListener('focusout',e=>{if(e.target===typing)typing=null});
 function addItem(f){
  mutate(()=>{pageOf().items.push(f);sel=f.id;mode='pick';rightTab='prop'});
 }
-function selected(fn,keep=true){
+function growthTarget(f){
+ if(f?.type==='image'&&f.wrap)return true;
+ const a=articleFor(doc,f);return a?.auto?a.id:false
+}
+function selected(fn,keep=true,grow=true){
  const f=itemOf();if(!f||f.lock){toast(f?'先にロックを解除してください':'対象を選択してください');return}
- mutate(()=>fn(f),false,keep)
+ mutate(()=>fn(f),false,keep,grow&&growthTarget(f))
 }
 function duplicate(f,offset=4){
  let copy=clone(f);copy.id=uid();copy.x=cl(copy.x+offset,-copy.w+1,doc.w-1);copy.y=cl(copy.y+offset,-copy.h+1,doc.h-1);copy.lock=false;return copy
@@ -973,7 +1295,11 @@ view.onpointerdown=e=>{
  if(!page){drag=null;sel=null;panelView();outline();rail();return}
  const r=page.getBoundingClientRect(),x=(e.clientX-r.left)/scale,y=(e.clientY-r.top)/scale;
  const same=at===+page.dataset.page;at=+page.dataset.page;
- const f=same&&e.target.closest('.selection')?itemOf():pageOf().items.findLast(it=>hit(it,x,y));
+ let f=same&&e.target.closest('.selection')?itemOf():pageOf().items.findLast(it=>hit(it,x,y));
+ if(!e.target.dataset.edge&&articleFor(doc,f)){
+  const wrapped=pageOf().items.findLast(it=>it.type==='image'&&it.wrap&&hit(it,x,y));
+  if(wrapped)f=wrapped
+ }
  sel=f?.id||null;rightTab='prop';
  if(!f)drag=null;
  else{Object.assign(drag,{old:{...f},edge:e.target.dataset.edge||''});view.setPointerCapture(e.pointerId)}
@@ -1003,12 +1329,17 @@ view.onpointermove=e=>{
   let dx=ew*(f.w-o.w)/2,dy=ns*(f.h-o.h)/2;
   f.x=round(cl(o.x+(o.w-f.w)/2+c*dx-s*dy,-2000,2000));f.y=round(cl(o.y+(o.h-f.h)/2+s*dx+c*dy,-2000,2000))
  }
- paintPage(doc,at,$('[data-page="'+at+'"] canvas').width/doc.w,$('[data-page="'+at+'"] canvas'));outline()
+ reflowEditor();
+ for(const i of current()){
+  const canvas=$('[data-page="'+i+'"] canvas');
+  paintPage(doc,i,canvas.width/doc.w,canvas)
+ }
+ outline()
 };
 function endDrag(){
  if(!drag)return;
  const moved=drag.moved;drag=null;
- if(moved)done(false,true);else updateUI()
+ if(moved)done(false,true,growthTarget(itemOf()));else updateUI()
 }
 view.onpointerup=view.onpointercancel=view.onlostpointercapture=endDrag;
 view.ondblclick=()=>{if(!preview&&mode==='pick'&&!itemOf()?.lock){if(itemOf()?.type==='text')action('editText');if(itemOf()?.type==='image')action('replace')}};
@@ -1044,7 +1375,7 @@ async function importPictures(files,target){
     }
     sel=f.id;rightTab='prop'
    }
-  })
+  },false,false,!!target)
  }catch(err){toast('画像を開けませんでした。'+err.message)}
 }
 $('#imgInput').onchange=e=>{importPictures([...e.target.files],replaceTarget);e.target.value='';replaceTarget=null};
@@ -1076,22 +1407,185 @@ window.addEventListener('keydown',e=>{
  }
  if(a&&(!preview||['preview','next','prev','fit'].includes(a))){if(a==='paste'&&!clip)return;e.preventDefault();action(a)}
 });
-function splitManuscript(text,vertical,size,cols,leading){
- const m=doc.margin,w=doc.w-2*m,h=doc.h-2*m;
- if(w<10||h<10)throw Error('余白を小さくしてください。');
- let result=[],n=0,thread=uid();
- text=text.replace(/\r\n?/g,'\n');
- while(n<text.length){
-  const f=txt(m,m,w,h,size,text.slice(n,n+16384),{vertical,cols,leading});
-  let take=typeset(f).used;
-  if(!take)throw Error('文字が入りません。段数・余白・サイズを小さくしてください。');
-  if(take===16384&&n+take<text.length)throw Error('1ページの文字数が多すぎます。サイズを上げてください。');
-  f.text=text.slice(n,n+take);
-  let p=page(Array.from(f.text.trim()).slice(0,18).join('')||'本文',[f]);p.toc=!result.length;p.thread=thread;p.part=result.length;
-  result.push(p);n+=take;
-  if(result.length>500)throw Error('1回の流し込みは500ページまでです。原稿を分けてください。')
+
+function articleList(d){
+ const rows=(d.articles||[]).map(a=>{
+  const first=articleFrames(d,a)[0],missing=articleLayouts.get(a)?.overset;
+  return '<div class="articleRow"><b>'+xml(a.title||'無題の記事')+'</b><small>'+
+   (first?a.frames.length+' 枠　P. '+(first.i+1)+' から':'未配置')+(missing?' ・ 残り '+missing+' 文字':'')+
+   '</small><div class="row">'+(first?jumpFrame(first,'枠へ'):btn('articleDelete:'+a.id,'削除','','danger'))+
+   btn('articleEdit:'+a.id,'原稿編集','edit')+'</div>'+btn('articlePlace:'+a.id,'このページに本文枠を追加','plus','outline full')+'</div>'
+ }).join('');
+ return section('記事一覧','flow','<div id="articleList">'+rows+'</div>'+btn('flow','原稿を流し込む','plus','outline full')+
+  (d.articles?.some(a=>!a.frames.length)?'<p class="hint">未配置の記事は本文枠を選び「枠を連結」から戻せます。</p>':''))
+}
+function jumpFrame(entry,label){
+ return btn('articleGo:'+entry.i+':'+entry.f.id,label,'','outline')
+}
+function textPanel(f,a){
+ if(!a)return section('テキスト','type','<textarea aria-label="テキスト" data-k="f.text">\n'+xml(f.text)+'</textarea><div class="line"><small>'+f.text.length+' 文字</small>'+btn('editText','拡大編集','edit')+'</div>'+
+  (f.role==='p'?btn('link','枠を連結','flow','outline full'):''));
+ return section('記事全文を編集','flow','<div id="articleNav" class="line"></div>'+
+  '<textarea aria-label="記事全文" data-k="a.text"></textarea><div class="line"><small id="articleCount"></small>'+btn('editText','全文編集','edit')+'</div>'+
+  '<div id="overflowNote" role="status"></div>'+
+  group(btn('link','枠を連結','','outline'),btn('articleMore:'+a.id,'ページを追加','','outline'))+
+  btn('compare','縦横・段組みを比較','spread','outline full')+
+  check('a.auto','あふれたらページを自動追加',a.auto))+
+  section('記事と段落','edit',str('a.title','記事名',a.title)+
+   group(num('a.indent','字下げ',a.indent,'字',0,5,.5),num('a.after','段落後',a.after,'pt',0,100,.5))+
+   group(btn('articleOrder','連結順','','outline'),btn('unlink','連結解除','','outline')))
+}
+function articleStatus(a,f,initial=false){
+ const entries=articleFrames(doc,a),i=a.frames.indexOf(f.id),layout=typeset(f);
+ const prev=entries[i-1],next=entries[i+1];
+ $('#articleNav').innerHTML=(prev?jumpFrame(prev,'‹ P.'+(prev.i+1)):'<span></span>')+
+  btn('articleOrder',(i+1)+' / '+entries.length+' 枠')+(next?jumpFrame(next,'P.'+(next.i+1)+' ›'):'<span></span>');
+ $('#articleCount').textContent='枠内 '+glyphs(f.text).length+' ／ 全 '+articleLayouts.get(a).total+' 字';
+ const {overset}=articleLayouts.get(a);
+ $('#overflowNote').textContent=overset?'未配置の本文が '+overset+' 文字あります。':'';
+ if(initial){
+  const el=panel.querySelector('[data-k="a.text"]');el.value=a.text;
+  revealText(el,layout.start)
  }
- return result
+}
+// A textarea does not scroll to an unfocused selection in all browsers.
+function revealText(el,offset){
+ el.setSelectionRange(offset,offset);
+ if(!offset)return;
+ const text=el.value,original=el.style.cssText;
+ el.style.minHeight='0';el.style.height='1px';
+ el.value=text.slice(0,offset+1);
+ const css=getComputedStyle(el);
+ const y=el.scrollHeight-parseFloat(css.lineHeight)-parseFloat(css.paddingTop)-parseFloat(css.paddingBottom);
+ el.style.cssText=original;el.value=text;el.setSelectionRange(offset,offset);el.scrollTop=Math.max(0,y)
+}
+function editArticle(a,f){
+ const start=a.frames.includes(f?.id)?typeset(f).start:0;
+ modal('記事全文の編集',field('記事名','<input id="articleTitle" value="'+xml(a.title)+'">')+
+  '<p class="hint">全文を編集します。適用すると連結した '+a.frames.length+' 枠に組み直します。</p><textarea id="edit" aria-label="記事全文"></textarea>','適用',()=>{
+  mutate(()=>{a.title=$('#articleTitle').value;a.text=$('#edit').value},false,true,a.auto&&a.id)
+ });
+ const el=$('#edit');el.value=a.text;el.focus();revealText(el,start)
+}
+function showLinks(f){
+ if(!f||f.lock||f.type!=='text'||f.role!=='p')return;
+ const current=articleFor(doc,f),p=pageOf();
+ const linked=new Set((doc.articles||[]).flatMap(a=>a.frames));
+ const candidates=[...frameIndex(doc).values()].filter(({f:t})=>t!==f&&!t.lock&&!t.hide&&t.role==='p'&&!linked.has(t.id));
+ const choices=candidates.map(({f:t,p:q,i})=>'<label class="check" data-page-no="'+(i+1)+'"><input type="checkbox" name="append" value="'+t.id+'" '+
+   (p.thread&&p.items.length===1&&q.items.length===1&&p.thread===q.thread?'checked':'')+'><span>P. '+(i+1)+'　'+xml(t.text.slice(0,32)||'空き枠')+'</span></label>').join('');
+ const target=current?'<b>'+xml(current.title||'無題の記事')+'</b>':field('連結する記事','<select id="linkTarget"><option value="">この枠から新規記事を作る</option>'+
+  (doc.articles||[]).map(a=>'<option value="'+a.id+'">'+xml(a.title||'無題の記事')+'（'+a.frames.length+' 枠）</option>').join('')+'</select>');
+ modal('本文枠を連結',target+'<p class="desc">連結する独立枠を選んでください。既存の文字は改行を加えず、ページ順に記事の末尾へ追加します。見出し・非表示・ロック中の枠は対象外です。</p>'+
+  (candidates.length?group(field('ページ','<select id="linkPage"><option value="">すべて</option>'+[...new Set(candidates.map(e=>e.i+1))].map(n=>'<option value="'+n+'">P. '+n+'</option>').join('')+'</select>'),field('本文で絞り込み','<input id="linkFilter" type="search">'))+'<small id="linkCount"></small>':'')+
+  '<div id="linkChoices">'+(choices||'<p class="hint">ほかに独立した本文枠はありません。記事を作成すると、続きのページを追加できます。</p>')+'</div>','連結する',()=>{
+   const a=current||doc.articles?.find(t=>t.id===$('#linkTarget').value);
+   const ids=new Set($$('#linkChoices input:checked').map(el=>el.value));
+   if(!current)ids.add(f.id);
+   if(!ids.size)throw Error('連結する枠を選択してください。');
+   const frames=[...frameIndex(doc).values()].filter(e=>ids.has(e.f.id)).map(e=>e.f);
+   mutate(()=>{
+    const story=a||makeArticle(p.title||'新しい記事','',[]);
+    if(!a)(doc.articles??=[]).push(story);
+    linkFrames(doc,story,frames)
+   },false,false,a?.auto&&a.id)
+  });
+ if(!candidates.length)return;
+ function filter(){
+  const page=$('#linkPage').value,term=$('#linkFilter').value;
+  $$('#linkChoices label').forEach((row,i)=>row.hidden=!!((page&&row.dataset.pageNo!==page)||!candidates[i].f.text.includes(term)));
+  $('#linkCount').textContent='追加する枠　'+$$('#linkChoices input:checked').length+' / '+candidates.length+'　絞り込み後も選択を保持'
+ }
+ $('#linkFilter').oninput=$('#linkPage').onchange=$('#linkChoices').onchange=filter;filter()
+}
+function placeArticle(id){
+ const a=doc.articles.find(t=>t.id===id);
+ const model=articleFrames(doc,a).at(-1)?.f||txt(0,0,1,1,11,'');
+ const f=continuationFrame(doc,model);
+ if(!f){toast('余白を小さくしてください。');return}
+ f.h=Math.min(f.h,doc.h/3);f.role='p';
+ mutate(()=>{
+  pageOf().items.push(f);a.frames.push(f.id);sel=f.id;mode='pick';rightTab='prop'
+ })
+}
+function showUnlink(f){
+ const a=articleFor(doc,f);
+ if(!a||f.lock)return;
+ modal('連結を解除',a.frames.length===1?'<p>全文をこの枠に戻し、独立したテキスト枠として編集します。</p>':
+  '<p>この枠は空の独立枠に戻ります。原稿は残りの枠に組み直します。収まらない本文も記事に残ります。</p>',
+  '解除する',()=>mutate(()=>unlinkFrame(doc,a,f)))
+}
+function discardArticle(id){
+ const a=doc.articles.find(t=>t.id===id);
+ if(!a||a.frames.length)return;
+ modal('未配置の記事を削除','<p>「'+xml(a.title)+'」の原稿を削除しますか？</p>','削除',()=>mutate(()=>doc.articles.splice(doc.articles.indexOf(a),1)))
+}
+function continueArticle(id){
+ const a=doc.articles.find(t=>t.id===id),tail=articleFrames(doc,a).at(-1);
+ const f=continuationFrame(doc,tail.f);
+ if(!f){toast('余白を小さくしてください。');return}
+ if(articleLayouts.get(a).remaining){
+  const before=a.frames.length;
+  checkpoint();done(false,false,a.id);
+  if(before===a.frames.length)toast('末尾の枠の表示・段数・文字サイズを確認してください。')
+ }else{
+  mutate(()=>{
+   const p=page(a.title||'本文',[f]);p.toc=false;
+   at=tail.i+1;doc.pages.splice(at,0,p);a.frames.push(f.id);sel=f.id
+  },true)
+ }
+}
+function orderArticle(f){
+ const a=articleFor(doc,f),entries=articleFrames(doc,a);
+ modal('連結順','<p class="desc">ページ順に流れます。同じページの枠は矢印で並べ替えられます。非表示の枠は飛ばします。</p><div id="frameOrder"></div>','適用',()=>{
+  mutate(()=>a.frames=entries.map(e=>e.f.id))
+ });
+ const draw=()=>$('#frameOrder').innerHTML=entries.map(({f:t,i},j)=>{
+  const move=(step,icon,title)=>entries[j+step]?.i===i?btn('moveFrame:'+j+':'+step,'',icon,'',title):'';
+  return '<div class="line"><span>'+ (j+1)+'　P. '+(i+1)+'　'+xml(t.hide?'非表示':t.text.slice(0,12)||'空き枠')+'</span><div class="row">'+move(-1,'top','前へ')+move(1,'bottom','次へ')+'</div></div>'
+ }).join('');
+ $('#frameOrder').onclick=e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const [,i,d]=b.dataset.a.split(':');entries.splice(+i+(+d),0,entries.splice(+i,1)[0]);draw()
+ };draw()
+}
+function applyStyle(f){
+ const a=articleFor(doc,f),style=textStyle(f);
+ mutate(()=>{for(const {f:t} of articleFrames(doc,a))if(!t.lock)Object.assign(t,style)},false,true,a.auto&&a.id)
+}
+function compareLayouts(f){
+ const a=articleFor(doc,f),entries=articleFrames(doc,a),pages=[...new Set(entries.map(e=>e.i))];
+ const variants=[[false,2],[false,3],[true,2],[true,3]];
+ const options=variants.map(([vertical,cols])=>{
+  const d={...doc,pages:pages.map(i=>clone(doc.pages[i])),articles:[clone(a)]};
+  // Retain the actual composition of any neighbouring story on this page.
+  d.pages.forEach((p,j)=>p.items.forEach((t,k)=>{
+   const layout=frameLayouts.get(doc.pages[pages[j]].items[k]);
+   if(layout)frameLayouts.set(t,layout)
+  }));
+  for(const {f:t} of articleFrames(d,a))if(!t.lock)Object.assign(t,{vertical,cols});
+  reflow(d);
+  return d
+ });
+ modal('同じ原稿で組み方を比較','<div class="line"><small>現在の枠で比較します。ロック中の枠はそのままです。</small><select id="comparePage" aria-label="比較ページ">'+
+  pages.map((n,i)=>'<option value="'+i+'" '+(n===at?'selected':'')+'>P. '+(n+1)+'</option>').join('')+'</select></div>'+
+  '<div id="variants">'+variants.map(([v,cols],i)=>'<label><canvas></canvas><div class="row"><input type="radio" name="variant" value="'+i+'" '+
+    (i===0?'checked':'')+'><b>'+(v?'縦':'横')+'書き '+cols+'段</b></div><small></small></label>').join('')+'</div>',
+  '全枠に適用',()=>{
+   const [vertical,cols]=variants[+$('#variants input:checked').value];
+   mutate(()=>{for(const {f:t} of entries)if(!t.lock)Object.assign(t,{vertical,cols})},false,false,a.auto&&a.id)
+  });
+ const draw=()=>{
+  const i=+$('#comparePage').value;
+  $$('#variants label').forEach((el,j)=>{
+   const d=options[j],story=d.articles[0],remaining=articleLayouts.get(story).overset;
+   const sheet={...doc,pages:doc.pages.map((p,k)=>k===pages[i]?d.pages[i]:p)};
+   paintPage(sheet,pages[i],480/Math.max(doc.w,doc.h),el.querySelector('canvas'));
+   const count=articleFrames(d,story).filter(e=>e.i===i).reduce((n,e)=>n+glyphs(e.f.text).length,0);
+   el.querySelector('small').textContent='このページ '+count+' 字 ・ '+(remaining?'残り '+remaining+' 字':'全量配置')
+  })
+ };
+ $('#comparePage').onchange=draw;draw()
 }
 
 function popup(el,entries){
@@ -1119,7 +1613,17 @@ function issueList(issues){
 }
 function reading(p){
  let rank=new Map((p.readOrder||[]).map((k,i)=>[k,i]));
- return p.items.filter(f=>!f.hide&&f.role!=='skip').sort((a,b)=>(rank.get(a.id)??1e9)-(rank.get(b.id)??1e9))
+ const list=p.items.filter(f=>!f.hide&&f.role!=='skip').sort((a,b)=>(rank.get(a.id)??1e9)-(rank.get(b.id)??1e9));
+ // Keep linked frames in article order unless a custom EPUB order was specified.
+ const groups=new Map();
+ for(const f of list){
+  const id=frameLayouts.get(f)?.articleId;
+  if(!id||rank.has(f.id))continue;
+  if(!groups.has(id))groups.set(id,[]);
+  groups.get(id).push(f)
+ }
+ for(const frames of groups.values())frames.sort((a,b)=>frameLayouts.get(a).start-frameLayouts.get(b).start);
+ return list.map(f=>rank.has(f.id)?f:groups.get(frameLayouts.get(f)?.articleId)?.shift()||f)
 }
 function readingEditor(){
  let list=reading(pageOf());
@@ -1157,9 +1661,11 @@ function refreshOutput(change=false){
  if(type==='cover')showCover();
  const source=$('#excludeLast')?.checked?{...doc,pages:doc.pages.slice(0,-1)}:doc;
  let issues=audit(source,kdp,trim==='kdp',first);
+ const omitted=doc.articles?.some(a=>a.frames.length&&articleLayouts.get(a)?.remaining);
+ const caution=omitted&&type!=='cover'?'<label class="check overset"><input id="omitText" type="checkbox">枠に収まらない本文を除いて書き出す</label>':'';
  let b=bleedFor(doc,first,trim,first);
  let info=type==='print'?'<h3>'+round(doc.w+b.l+b.r)+' × '+round(doc.h+b.t+b.b)+' mm　'+(source.pages.length-first)+' ページ</h3>':'';
- $('#checks').innerHTML=info+(issues.length?'<details><summary>要確認　'+issues.length+' 件</summary>'+issueList(issues)+'</details>':'')
+ $('#checks').innerHTML=info+caution+(issues.length?'<details><summary>要確認　'+issues.length+' 件</summary>'+issueList(issues)+'</details>':'')
 }
 function publishForm(){
  return '<p>公開設定済みの GitHub Pages の配信元に、新規フォルダーを追加します。同名ファイルは上書きしません。</p>'+
@@ -1188,6 +1694,7 @@ async function publishConfirm(){
 function progress(i,n){$('#log').textContent='書き出し中　'+i+' / '+n}
 async function writeOutput(){
  const name=filename(),type=$('#outOptions').dataset.kind;
+ if($('#omitText')&&!$('#omitText').checked)throw Error('未配置の本文があります。続きのページを追加するか、除外にチェックを入れてください。');
  if(type==='print'){
   const mode=$('#trim').value,first=+!!$('#exclude')?.checked;
   const source=$('#excludeLast').checked?{...doc,pages:doc.pages.slice(0,-1)}:doc;
@@ -1214,20 +1721,33 @@ async function writeOutput(){
  toast('書き出しが完了しました')
 }
 function showNew(){
- modal('新規ドキュメント',field('テンプレート','<select id="template">'+opt({blank:'白紙',book:'書籍・横書き',novel:'小説・縦書き',paperback:'ペーパーバック・表と裏の表紙付き',flyer:'パンフレット・両面',sample:'雑誌・海辺の時間'},'blank')+'</select>')+field('書名','<input id="newName" placeholder="新しいドキュメント">')+field('判型','<select id="formatSelect">'+opt(optionNames,'A5')+'</select>')+'<p class="hint">自動保存は直近の1冊分です。現在の原稿を残す場合は「保存」でプロジェクトをダウンロードしてください。</p>','作成',()=>{
+ modal('新規ドキュメント',field('テンプレート','<select id="template">'+opt({blank:'白紙',book:'書籍・横書き',novel:'小説・縦書き',paperback:'ペーパーバック・表と裏の表紙付き',flyer:'パンフレット・両面',sample:'雑誌・海辺の時間',feature:'異世界雑誌・連結枠の特集記事'},'blank')+'</select>')+field('書名','<input id="newName" placeholder="新しいドキュメント">')+field('判型','<select id="formatSelect">'+opt(optionNames,'A5')+'</select>')+'<p class="hint">自動保存は直近の1冊分です。現在の原稿を残す場合は「保存」でプロジェクトをダウンロードしてください。</p>','作成',()=>{
   const type=$('#template').value;
   replaceDoc(preset(type,$('#formatSelect').value,$('#newName').value),type==='sample'?1:0)
  });
- $('#template').onchange=()=>{$('#formatSelect').disabled=$('#newName').disabled=$('#template').value==='sample';$('#formatSelect').value=$('#template').value==='flyer'?'A4 横':'A5'}
+ $('#template').onchange=()=>{$('#formatSelect').disabled=$('#newName').disabled=['sample','feature'].includes($('#template').value);$('#formatSelect').value=$('#template').value==='flyer'?'A4 横':'A5'}
 }
 function showFlow(){
- modal('原稿の流し込み','<div class="line"><b>本文</b><input type="file" id="manuscript" accept=".txt,.md" style="max-width:75%"></div><textarea placeholder="原稿を貼り付けるか、UTF-8 のテキストファイルを選んでください。" id="story"></textarea>'+
+ modal('原稿の流し込み',field('記事名','<input id="articleName" placeholder="先頭の18文字を使用">')+'<div class="line"><b>本文</b><input type="file" id="manuscript" accept=".txt,.md" style="max-width:75%"></div><textarea placeholder="原稿を貼り付けるか、UTF-8 のテキストファイルを選んでください。" id="story"></textarea>'+
  group(field('組み方向','<select id="direction">'+opt({h:'横書き',v:'縦書き'},doc.rtl?'v':'h')+'</select>'),field('文字（pt）','<input id="fs" type="number" value="11">'),field('段数','<input id="columns" type="number" value="1">'))+
- '<p class="hint">現在のページの後ろに必要なページを追加します。各ページは追加後に個別編集できます。最初の空白ページは置き換えます。</p>','自動組版',()=>{
+ '<label class="check"><input id="linked" type="checkbox" checked>本文枠を連結して自動再組版</label><label class="check"><input id="autoExtend" type="checkbox" checked>あふれたら続きのページを自動追加</label>'+
+ '<p class="hint">現在のページの後ろに組みます。単独の空白ページは置き換えます。連結を外すと各枠を独立して編集できます。</p>','自動組版',()=>{
   let story=$('#story').value;if(!story.trim())throw Error('原稿を入力してください。');
   const result=splitManuscript(story,$('#direction').value==='v',cl(+$('#fs').value,5,96),cl(Math.floor(+$('#columns').value),1,6),1.75);
-  mutate(()=>{let use=(!pageOf().items.length&&doc.pages.length===1);if(!use)at++;doc.pages.splice(at,+use,...result);sel=null;leftTab='pages'},true);toast(result.length+' ページに組みました')
+  const linked=$('#linked').checked;
+  mutate(()=>{
+   const use=!pageOf().items.length&&doc.pages.length===1;
+   if(!use)at++;
+   if(linked){
+    const title=$('#articleName').value.trim()||result[0].title;
+    const a=makeArticle(title,story,result.map(p=>p.items[0]),$('#autoExtend').checked);
+    (doc.articles??=[]).push(a);
+    for(const p of result){p.title=title;delete p.thread;delete p.part}
+   }
+   doc.pages.splice(at,+use,...result);sel=linked?result[0].items[0].id:null;leftTab='pages';rightTab='prop'
+  },true);toast(result.length+' ページに組みました')
  });
+ $('#linked').onchange=()=>{$('#autoExtend').disabled=$('#articleName').disabled=!$('#linked').checked};
  $('#manuscript').onchange=async e=>{if(e.target.files[0])$('#story').value=await e.target.files[0].text()}
 }
 function closeMobile(){$$('aside').forEach(e=>e.classList.remove('mobile'))}
@@ -1254,6 +1774,16 @@ function action(cmd,el){
  },true);break;
  case 'delPage':if(d.pages.length===1){toast('最後の1ページは削除できません。');break}
  modal('ページの削除','<p>'+xml(p.title)+'（'+(at+1)+' ページ）を削除しますか？</p>','削除',()=>mutate(()=>{d.pages.splice(at,1);at=Math.min(at,d.pages.length-1);sel=null},true));break;
+ case 'articlePlace':placeArticle(v);break;
+ case 'link':showLinks(f);break;
+ case 'unlink':showUnlink(f);break;
+ case 'compare':compareLayouts(f);break;
+ case 'articleGo':go(+v,w);closeMobile();break;
+ case 'articleEdit':editArticle(d.articles.find(t=>t.id===v),f);break;
+ case 'articleDelete':discardArticle(v);break;
+ case 'articleMore':continueArticle(v);break;
+ case 'articleStyle':applyStyle(f);break;
+ case 'articleOrder':orderArticle(f);break;
  case 'choose':sel=v;rightTab='prop';render();closeMobile();break;
  case 'deselect':sel=null;rightTab='prop';render();break;
  case 'pick':case 'pan':mode=a;updateUI();break;
@@ -1270,11 +1800,12 @@ function action(cmd,el){
  case 'hide':case 'lock':mutate(()=>{let e=p.items.find(it=>it.id===v);e[a]=!e[a]});break;
  case 'orderup':case 'orderdown':selected(f=>{let i=p.items.indexOf(f),j=cl(i+(a==='orderup'?1:-1),0,p.items.length-1);p.items.splice(j,0,p.items.splice(i,1)[0])});break;
  case 'duplicate':if(f)addItem(duplicate(f));break;
- case 'remove':selected(f=>{p.items.splice(p.items.indexOf(f),1);sel=null},false);break;
+ case 'remove':selected(f=>{p.items.splice(p.items.indexOf(f),1);sel=null},false,false);break;
  case 'copy':if(f){clip={item:clone(f),asset:d.assets[f.src]};toast('コピーしました')}break;
  case 'paste':if(clip){if(clip.asset)d.assets[clip.item.src]=clip.asset;addItem(duplicate(clip.item))}break;
  case 'editText':if(!f||f.lock||f.type!=='text')return;
- modal('テキストの編集','<textarea id="edit">'+xml(f.text)+'</textarea>','適用',()=>selected(f=>f.text=$('#edit').value));$('#edit').focus();$('#edit').select();break;
+ if(articleFor(d,f)){editArticle(articleFor(d,f),f);break}
+ modal('テキストの編集','<textarea id="edit">\n'+xml(f.text)+'</textarea>','適用',()=>selected(f=>f.text=$('#edit').value));$('#edit').focus();$('#edit').select();break;
  case 'undo':case 'redo':restore(a==='redo');break;
  case 'save':download(JSON.stringify(doc),filename()+'.folio.json','application/json');savedRev=revision;toast('画像を含むプロジェクトを保存しました');break;
  case 'open':$('#openInput').click();break;
@@ -1295,7 +1826,7 @@ function action(cmd,el){
  case 'zoom':popup(el,[['fit','全体を表示'],...[25,50,75,100,150,200,300].map(k=>['level:'+k,k+'%'])]);break;
  case 'level':magnify(+v*96/2540/scale);break;
  case 'preview':preview=!preview;sel=null;zoom=0;mode='pick';document.body.classList.toggle('preview',preview);$('#exit').hidden=!preview;render(true);break;
- case 'help':modal('Folio の使い方','<h3>誌面を作る</h3><p>左上の Folio で新規作成と読み込みができます。ページを選び、上部のツールから文字や画像を配置します。枠はドラッグで移動、四隅で拡大縮小、ダブルクリックで編集できます。背景イラストのロックは左のレイヤーで解除します。</p><h3>ページと文字</h3><p>サムネイルをドラッグするとページ順が変わります。長い本文には「流し込み」を使います。あふれた文字は赤い枠で表示されます。用紙サイズの変更は全ページに適用され、枠の位置と寸法はそのままです。</p><h3>操作</h3><p>V 選択　H 手のひら　T 文字　I 画像　G ガイド　W プレビュー　0 全体表示　Esc 解除<br>Ctrl + S 保存　Ctrl + Z 元に戻す　Ctrl + D 複製<br>矢印で枠を 1 mm 移動。Alt でスナップ解除、Shift と四隅のドラッグで縦横比を維持します。</p><h3>保存と配布</h3><p>自動保存はこのブラウザ内の最新1冊です。保存ボタンで編集用 JSON を保管してください。EPUB と PDF は書き出しから選べます。Web 版は HTML を置くだけで配信できます。</p>');break
+ case 'help':modal('Folio の使い方','<h3>誌面を作る</h3><p>左上の Folio で新規作成と読み込みができます。ページを選び、上部のツールから文字や画像を配置します。枠はドラッグで移動、四隅で拡大縮小、ダブルクリックで編集できます。背景イラストのロックは左のレイヤーで解除します。</p><h3>ページと文字</h3><p>サムネイルをドラッグするとページ順が変わります。「流し込み」で記事の本文枠を連結できます。どの連結枠からも全文を編集できます。既存の枠は「枠を連結」、記事の一覧は「ドキュメント」から開けます。画像ごとに「本文を回り込ませる」を設定できます。あふれた文字は赤い枠で表示されます。用紙サイズの変更は全ページに適用され、枠の位置と寸法はそのままです。</p><h3>操作</h3><p>V 選択　H 手のひら　T 文字　I 画像　G ガイド　W プレビュー　0 全体表示　Esc 解除<br>Ctrl + S 保存　Ctrl + Z 元に戻す　Ctrl + D 複製<br>矢印で枠を 1 mm 移動。Alt でスナップ解除、Shift と四隅のドラッグで縦横比を維持します。</p><h3>保存と配布</h3><p>自動保存はこのブラウザ内の最新1冊です。保存ボタンで編集用 JSON を保管してください。EPUB と PDF は書き出しから選べます。Web 版は HTML を置くだけで配信できます。</p>');break
  }
 }
 document.addEventListener('click',e=>{
@@ -1313,7 +1844,7 @@ async function boot(){
  if(cached){doc=cached.doc;at=cl(cached.at||0,0,doc.pages.length-1);duo=doc.pages.length>1}
  else{doc=sample();at=1}
  await document.fonts.ready;
- started=true;render(true);saved(db?'保存済み':'端末保存のみ');if(!cached&&db)storeDraft()
+ reflowEditor();started=true;render(true);saved(db?'保存済み':'端末保存のみ');if(!cached&&db)storeDraft()
 }
 boot().catch(e=>{console.error(e);toast(e.message)});
 

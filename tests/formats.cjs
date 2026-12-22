@@ -9,9 +9,8 @@ function part(file, start, end) {
  const js=read(file);
  return js.slice(js.indexOf(start), end?js.indexOf(end):undefined)
 }
-const source=[...['art','model','layout','export'].map(read),
+const source=[...['art','model','layout','articles','feature','export'].map(read),
  part('actions','function reading(p)','function readingEditor'),
- part('editor','function splitManuscript('),
  'let doc;'
 ].join('\n');
 mkdirSync('reports',{recursive:true});
