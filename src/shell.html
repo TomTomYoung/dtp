@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Folio · ページレイアウト</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header>
+ <button data-a="file" class="brand" title="ファイルメニュー"><svg height="32" viewBox="0 0 34 34" aria-hidden="true"><path fill="#9c96ff" d="M2 7 16 2v26L2 32z"/><path fill="#5646df" d="M8 5 32 5 26 13 8 13zM8 16h17l-6 8H8zM8 24h9l-9 8z"/></svg>Folio</button>
+ <button data-a="file" class="fileName">ファイル <i data-i="down"></i></button><span class="sep"></span>
+ <button data-a="undo" title="元に戻す (Ctrl+Z)"><i data-i="undo"></i></button>
+ <button data-a="redo" title="やり直す (Ctrl+Y)"><i data-i="redo"></i></button>
+ <div id="docname"><button data-a="info" title="書誌情報を編集"><strong></strong><i data-i="edit"></i></button><span id="saved" title="ブラウザ内の下書き"></span></div>
+ <div class="push"></div><button data-a="save" title="プロジェクトを保存 (Ctrl+S)"><i data-i="save"></i><span class="wide">保存</span></button>
+ <button data-a="preview" class="outline" title="プレビュー (W)"><i data-i="eye"></i><span>プレビュー</span></button>
+ <button data-a="export" class="primary" title="書き出し"><i data-i="export"></i><span>書き出し</span></button>
+</header>
+<main id="app">
+ <aside id="left">
+  <nav><button data-a="pages">ページ</button><button data-a="layers">レイヤー</button></nav>
+  <div id="rail"></div><div id="leftfoot"></div>
+ </aside>
+ <div id="desk">
+  <div id="rx"></div><div id="ry"></div><b id="unit">mm</b>
+  <div id="viewport"><div id="buffer"><div id="spread"></div></div></div>
+  <div id="tools">
+   <button data-a="pick" title="選択・移動 (V)" aria-label="選択"><i data-i="pointer"></i></button><button data-a="pan" title="手のひら (H)" aria-label="手のひら"><i data-i="hand"></i></button>
+   <span class="sep"></span>
+   <button data-a="text" title="テキストを追加 (T)"><i data-i="type"></i><span>テキスト</span></button>
+   <button data-a="image" title="画像を配置 (I)"><i data-i="image"></i><span>画像</span></button>
+   <button data-a="shapes" title="図形を追加"><i data-i="shape"></i><span>図形</span><i data-i="down"></i></button>
+   <span class="sep"></span>
+   <button data-a="flow" title="原稿を自動組版"><i data-i="flow"></i><span>流し込み</span></button>
+  </div>
+  <div id="float"></div>
+ </div>
+ <aside id="right"><nav><button data-a="prop">プロパティ</button><button data-a="doc">ドキュメント</button></nav><div id="panel"></div></aside>
+</main>
+<footer>
+ <button data-a="check" id="preflight"></button><span class="sep"></span><button data-a="info" id="format"></button>
+ <div class="push"></div><button data-a="prev" title="前のページ"><i data-i="prev"></i></button><button data-a="jump" id="numbers"></button><button data-a="next" title="次のページ"><i data-i="next"></i></button><div class="push"></div>
+ <button data-a="spread" title="見開き表示"><i data-i="spread"></i></button>
+ <button data-a="guides" title="余白・塗り足しを表示 (G)"><i data-i="guide"></i></button>
+ <span class="sep"></span><button data-a="minus" title="縮小"><i data-i="minus"></i></button><button id="zoom" data-a="zoom"></button><button data-a="plus" title="拡大"><i data-i="plus"></i></button><button data-a="fit" title="全体を表示 (0)"><i data-i="fit"></i></button>
+ <span class="sep"></span><button data-a="help" title="使い方"><i data-i="help"></i></button>
+</footer>
+<div id="popup" hidden></div>
+<div id="toast" role="status" hidden></div>
+<dialog id="dialog"></dialog>
+<input hidden type="file" id="imgInput" accept="image/png,image/jpeg,image/webp" multiple>
+<input hidden type="file" id="openInput" accept=".json,.folio">
+<script>/*CODE*/</script>
+</body></html>

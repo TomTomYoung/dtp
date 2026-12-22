@@ -1,0 +1,7 @@
+{
+  "name":"folio-dtp",
+  "version":"1.0.0",
+  "private":true,
+  "scripts":{"build":"node build.mjs","test":"node tests/formats.cjs && node tests/build-check.mjs"},
+  "devDependencies":{"@napi-rs/canvas":"0.1.100"}
+}
